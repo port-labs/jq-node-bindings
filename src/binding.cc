@@ -394,6 +394,7 @@ napi_value ExecSync(napi_env env, napi_callback_info info) {
         jq = jq_init();
         jq_set_error_cb(jq, throw_err_cb, &err_msg);
         if (!jq_compile(jq, filter.c_str())) {
+            jq_teardown(&jq);
             napi_throw_error(env, nullptr, err_msg.buf);
             return nullptr;
         }
@@ -407,9 +408,10 @@ napi_value ExecSync(napi_env env, napi_callback_info info) {
 
     jv input = jv_parse(json.c_str());
     if (!jv_is_valid(input)) {
+        // The wrapper isn't locked yet, so release only the cache reference.
         jv_free(input);
+        cache.dec_refcnt(wrapper);
         napi_throw_error(env, nullptr, "Invalid JSON input");
-        wrapper->unlock();
         return nullptr;
     }
 
@@ -467,6 +469,7 @@ void ExecuteAsync(napi_env env, void* data) {
         jq_set_error_cb(jq, throw_err_cb, &err_msg);
         if (!jq_compile(jq, work->filter.c_str())) {
             ASYNC_DEBUG_LOG(work, "jq compilation failed");
+            jq_teardown(&jq);
             work->error = err_msg.buf;
             work->success = false;
             return;
@@ -482,10 +485,9 @@ void ExecuteAsync(napi_env env, void* data) {
         ASYNC_DEBUG_LOG(work, "Invalid JSON input");
         work->error = "Invalid JSON input";
         work->success = false;
+        // The wrapper isn't locked yet, so release only the cache reference.
         jv_free(input);
         cache.dec_refcnt(wrapper);
-        wrapper->unlock();
-
         return;
     }
     wrapper->lock();
@@ -578,6 +580,7 @@ void CompleteAsync(napi_env env, napi_status status, void* data) {
 
         if(!success){
             reject_with_error_message(env, work->deferred, err_msg_conversion);
+            cleanup();
             napi_close_handle_scope(env, scope);
             return;
         }
@@ -605,11 +608,13 @@ napi_value ExecAsync(napi_env env, napi_callback_info info) {
     AsyncWork* work = new AsyncWork();
     work->json = FromNapiString(env, args[0]);
     if(work->json == ""){
+        delete work;
         napi_throw_error(env, nullptr, "Invalid JSON input");
         return nullptr;
     }
     work->filter = FromNapiString(env, args[1]);
     if(work->filter == ""){
+        delete work;
         napi_throw_error(env, nullptr, "Invalid filter input");
         return nullptr;
     }
@@ -619,12 +624,14 @@ napi_value ExecAsync(napi_env env, napi_callback_info info) {
       napi_valuetype valuetype;
       napi_status status = napi_typeof(env, args[2], &valuetype);
       if(status != napi_ok){
+        delete work;
         napi_throw_error(env, nullptr, "Invalid timeout_sec input");
         return nullptr;
       }
       if(valuetype == napi_number){
         status = napi_get_value_uint32(env, args[2], &work->timeout_sec);
         if (status != napi_ok) {
+          delete work;
           napi_throw_error(env, nullptr, "Invalid timeout_sec input");
           return nullptr;
         }
