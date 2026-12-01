@@ -9,6 +9,7 @@
                 "<!(node -p \"require('node-addon-api').include_dir\")",
                 "<(module_root_dir)/",
                 "deps/jq/src",
+                "deps/jq/modules/oniguruma/src",
                 "../node-addon-api/"
             ],
             "defines": [
