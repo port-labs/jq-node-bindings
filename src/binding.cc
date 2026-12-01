@@ -7,6 +7,7 @@
 #include <pthread.h>
 
 #include "src/binding.h"
+#include "oniguruma.h"
 
 
 // #ifdef DEBUG_MODE
@@ -716,6 +717,12 @@ napi_value SetCacheSize(napi_env env, napi_callback_info info) {
 
 napi_value Init(napi_env env, napi_value exports) {
     napi_value exec_sync, exec_async, cache_size_fn,cache_stats_fn;
+
+    // jq never calls onig_initialize, so oniguruma initializes itself on the first regex
+    // compile without a lock. Threads compiling their first regex at the same time corrupt
+    // the heap. Initialize it here, on the main thread, before any jq call can run.
+    OnigEncoding encodings[] = {ONIG_ENCODING_UTF8};
+    onig_initialize(encodings, 1);
 
     napi_create_function(env, "execSync", NAPI_AUTO_LENGTH, ExecSync, nullptr, &exec_sync);
     napi_create_function(env, "execAsync", NAPI_AUTO_LENGTH, ExecAsync, nullptr, &exec_async);
