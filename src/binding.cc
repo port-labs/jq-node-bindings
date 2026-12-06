@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
+#include <mutex>
+#include <vector>
 
 #include "src/binding.h"
 #include "oniguruma.h"
@@ -56,7 +58,7 @@ static size_t get_uv_thread_pool_size() {
             return static_cast<size_t>(thread_count);
         }
     }
-    return global_cache_size;
+    return 4;  // libuv's default
 }
 
 static size_t validate_cache_size(size_t requested_size) {
@@ -93,165 +95,151 @@ inline bool CheckNapiStatus(napi_env env, napi_status status, const char* messag
     return true;
 }
 
-template <class KEY_T> class LRUCache;
+/* jq reports compile errors through the error callback while the program compiles. After that the
+ * program is shared through the cache, so its callback must not point at a caller's stack. */
+static void discard_err_cb(void*, jv msg) { jv_free(msg); }
 
-struct JqFilterWrapper {
-    friend class LRUCache<std::string>;
+/* A cache of compiled jq programs, several per filter.
+ * A jq_state runs one call at a time. Each filter keeps a list of idle programs; a caller takes one
+ * (or compiles a new one) and gives it back when done. A program in use is on no list, so only its
+ * caller can touch it and no per-program lock is needed.
+ * The budget counts programs. Only idle programs are freed, least recently used filter first. */
+class ProgramCache {
 public:
-    std::string filter_name;
-    std::list<JqFilterWrapper*>::iterator cache_pos;
-    /* init mutex and set filter_name */
-    explicit JqFilterWrapper(jq_state* jq_, std::string filter_name_) :
-        filter_name(filter_name_),
-        jq(jq_) {
-        DEBUG_LOG("[WRAPPER:%p] Creating wrapper for filter: %s", (void*)this, filter_name_.c_str());
-        pthread_mutex_init(&filter_mutex, nullptr);
-    }
+    struct Entry {
+        std::string filter;
+        std::vector<jq_state*> idle;
+        size_t total = 0;  // idle + in use
+        std::list<Entry*>::iterator lru_pos;
+    };
 
-    /* free jq and destroy mutex */
-    ~JqFilterWrapper() {
-        WRAPPER_DEBUG_LOG(this, "Destroying wrapper: %s", filter_name.c_str());
-        if (jq) {
-            WRAPPER_DEBUG_LOG(this, "Tearing down jq state");
-            jq_teardown(&jq);
-        }
-        pthread_mutex_destroy(&filter_mutex);
-        WRAPPER_DEBUG_LOG(this, "Destroyed");
-    }
-    jq_state* get_jq(){
-        return jq;
-    }
-    void lock(){
-        WRAPPER_DEBUG_LOG(this, "Attempting to lock mutex");
-        pthread_mutex_lock(&filter_mutex);
-        WRAPPER_DEBUG_LOG(this, "Mutex locked");
-    }
-    void unlock(){
-        WRAPPER_DEBUG_LOG(this, "Unlocking mutex");
-        pthread_mutex_unlock(&filter_mutex);
-        WRAPPER_DEBUG_LOG(this, "Mutex unlocked");
-    }
-private:
-    jq_state* jq;
-    pthread_mutex_t filter_mutex;
-
-};
-
-template <class KEY_T> class LRUCache {
-private:
-    pthread_mutex_t cache_mutex;
-    std::list<JqFilterWrapper*> item_list;
-    std::unordered_map<KEY_T,  JqFilterWrapper*> item_map;
-    std::unordered_map<JqFilterWrapper*,  size_t> item_refcnt;
-
-    size_t cache_size;
-
-    void clean() {
-        pthread_mutex_lock(&cache_mutex);
-        CACHE_DEBUG_LOG(nullptr, "Starting cleanup. Current size=%zu, target=%zu", item_map.size(), cache_size);
-        if(item_map.size() < cache_size){
-            pthread_mutex_unlock(&cache_mutex);
-            return;
-        }
-        while (item_list.size() > cache_size) {
-            auto last_it = item_list.end();
-            last_it--;
-            JqFilterWrapper* wrapper = *last_it;
-            CACHE_DEBUG_LOG((void*)wrapper, "Examining wrapper: name='%s', refcnt=%zu", wrapper->filter_name.c_str(), item_refcnt[wrapper]);
-            if(item_refcnt[wrapper]>0){
-                CACHE_DEBUG_LOG((void*)wrapper, "Wrapper is busy, skipping");
-                break;
+    /* Returns an idle or newly compiled program for filter, or nullptr with err set. */
+    jq_state* acquire(const std::string& filter, Entry** entry_out, std::string& err) {
+        Entry* entry;
+        {
+            std::lock_guard<std::mutex> guard(mutex);
+            auto it = entries.find(filter);
+            if (it == entries.end()) {
+                entry = new Entry();
+                entry->filter = filter;
+                lru.push_front(entry);
+                entry->lru_pos = lru.begin();
+                entries.emplace(filter, entry);
+            } else {
+                entry = it->second;
+                lru.splice(lru.begin(), lru, entry->lru_pos);
             }
-            if(wrapper->filter_name == ""){
-                CACHE_DEBUG_LOG((void*)wrapper, "WARNING: Empty filter name found");
+            *entry_out = entry;
+            if (!entry->idle.empty()) {
+                jq_state* jq = entry->idle.back();
+                entry->idle.pop_back();
+                idle_programs--;
+                return jq;
             }
-            CACHE_DEBUG_LOG((void*)wrapper, "attempting to remove wrapper from cache");
-            if(item_map.find(wrapper->filter_name)->second == wrapper){
-                CACHE_DEBUG_LOG((void*)wrapper, "Removing wrapper from cache");
-                item_map.erase(wrapper->filter_name);
-            };
-            item_refcnt.erase(wrapper);
-            item_list.pop_back();
-            CACHE_DEBUG_LOG((void*)wrapper, "Deleting wrapper");
-            delete wrapper;
-
+            // Count the program before compiling, so the entry isn't dropped meanwhile.
+            entry->total++;
+            programs++;
         }
-        CACHE_DEBUG_LOG(this, "Cleanup complete. New size=%zu", item_map.size());
-        pthread_mutex_unlock(&cache_mutex);
-    }
-
-public:
-    LRUCache(int cache_size_) : cache_size(global_cache_size) {
-        pthread_mutex_init(&cache_mutex, nullptr);
-        CACHE_DEBUG_LOG(this, "Created cache with size %zu", cache_size);
-    }
-      ~LRUCache() {
-        //clear cache
-        pthread_mutex_destroy(&cache_mutex);
-    }
-    void inc_refcnt(JqFilterWrapper* val){
-        CACHE_DEBUG_LOG((void*)val, "Incrementing refcnt for wrapper:%p", (void*)val);
-        item_refcnt[val]++;
-    }
-    void dec_refcnt(JqFilterWrapper* val){
-        pthread_mutex_lock(&cache_mutex);
-        CACHE_DEBUG_LOG((void*)val, "Decrementing refcnt for wrapper:%p", (void*)val);
-        item_refcnt[val]--;
-        pthread_mutex_unlock(&cache_mutex);
-    }
-    void put(const KEY_T &key, JqFilterWrapper* val) {
-        CACHE_DEBUG_LOG((void*)val, "Putting key='%s' wrapper:%p", key.c_str(), (void*)val);
-        pthread_mutex_lock(&cache_mutex);
-        inc_refcnt(val);
-        CACHE_DEBUG_LOG((void*)val, "Got cache lock for put operation");
-
-        auto it = item_map.find(key);
-        if (it != item_map.end()) {
-            CACHE_DEBUG_LOG((void*)val, "Replacing existing entry for key='%s', old_ptr=%p , new_ptr=%p", key.c_str(), (void*)it->second, (void*)val);
-            item_map.erase(it);
+        // Compile outside the lock: it is the slow part.
+        struct err_data err_msg;
+        err_msg.buf[0] = '\0';
+        jq_state* jq = jq_init();
+        if (jq == nullptr) {
+            err = "Failed to initialize jq";
+        } else {
+            jq_set_error_cb(jq, throw_err_cb, &err_msg);
+            if (!jq_compile(jq, filter.c_str())) {
+                jq_teardown(&jq);
+                err = err_msg.buf[0] ? err_msg.buf : "jq: compile error";
+            } else {
+                jq_set_error_cb(jq, discard_err_cb, nullptr);
+            }
         }
-        item_list.push_front(val);
-        val->cache_pos = item_list.begin();
-
-        item_map.insert(std::make_pair(key, val));
-        CACHE_DEBUG_LOG((void*)val, "Added wrapper:%p to cache", (void*)val);
-        pthread_mutex_unlock(&cache_mutex);
-        CACHE_DEBUG_LOG((void*)val, "Released cache lock after put");
-        clean();
-    }
-
-    JqFilterWrapper* get(const KEY_T &key) {
-        pthread_mutex_lock(&cache_mutex);
-        CACHE_DEBUG_LOG(nullptr, "Got cache lock for get operation, key='%s'", key.c_str());
-
-        if(!(item_map.count(key) > 0)){
-            CACHE_DEBUG_LOG(nullptr, "Cache miss for key='%s'", key.c_str());
-            pthread_mutex_unlock(&cache_mutex);
+        if (jq == nullptr) {
+            std::lock_guard<std::mutex> guard(mutex);
+            entry->total--;
+            programs--;
+            drop_if_empty(entry);
             return nullptr;
         }
-
-        auto it = item_map.find(key);
-        JqFilterWrapper* wrapper = it->second;
-        item_list.erase(wrapper->cache_pos);
-        item_list.push_front(wrapper);
-        wrapper->cache_pos = item_list.begin();
-        inc_refcnt(wrapper);
-        CACHE_DEBUG_LOG((void*)wrapper, "Cache hit for jq wrapper,pointer=%p,name=%s,refcnt=%zu",
-                 (void*)wrapper, wrapper->filter_name.c_str(),item_refcnt[wrapper]);
-        pthread_mutex_unlock(&cache_mutex);
-        CACHE_DEBUG_LOG((void*)wrapper, "Released cache lock after get");
-        return wrapper;
+        return jq;
     }
-    void resize(size_t new_size) {
-        pthread_mutex_lock(&cache_mutex);
-        CACHE_DEBUG_LOG(this, "Resizing cache from %zu to %zu", cache_size, new_size);
-        cache_size = new_size;
-        pthread_mutex_unlock(&cache_mutex);
-        clean();  // Trigger cleanup if needed
+
+    /* Gives a program back. Frees it instead when the filter already has enough idle programs. */
+    void release(Entry* entry, jq_state* jq) {
+        std::vector<jq_state*> to_free;
+        {
+            std::lock_guard<std::mutex> guard(mutex);
+            if (entry->idle.size() < per_filter_idle_cap) {
+                entry->idle.push_back(jq);
+                idle_programs++;
+            } else {
+                to_free.push_back(jq);
+                entry->total--;
+                programs--;
+            }
+            evict_idle(to_free);
+        }
+        for (jq_state* p : to_free) jq_teardown(&p);
+    }
+
+    void resize(size_t budget_) {
+        std::vector<jq_state*> to_free;
+        {
+            std::lock_guard<std::mutex> guard(mutex);
+            budget = budget_;
+            evict_idle(to_free);
+        }
+        for (jq_state* p : to_free) jq_teardown(&p);
+    }
+
+    void set_per_filter_idle_cap(size_t cap) {
+        std::lock_guard<std::mutex> guard(mutex);
+        per_filter_idle_cap = cap;
+    }
+
+private:
+    std::mutex mutex;
+    std::unordered_map<std::string, Entry*> entries;
+    std::list<Entry*> lru;  // most recently used first
+    size_t programs = 0;    // all live programs, idle and in use
+    size_t idle_programs = 0;
+    size_t budget = 100;
+    size_t per_filter_idle_cap = 5;
+
+    void drop_if_empty(Entry* entry) {
+        if (entry->total != 0) return;
+        lru.erase(entry->lru_pos);
+        entries.erase(entry->filter);
+        delete entry;
+    }
+
+    /* Frees idle programs from the least recently used filters until the budget holds. Programs in use
+     * are never freed here; they come back through release. Caller holds the lock. */
+    void evict_idle(std::vector<jq_state*>& to_free) {
+        auto it = lru.end();
+        while (programs > budget && idle_programs > 0 && it != lru.begin()) {
+            --it;
+            Entry* entry = *it;
+            while (programs > budget && !entry->idle.empty()) {
+                to_free.push_back(entry->idle.back());
+                entry->idle.pop_back();
+                idle_programs--;
+                entry->total--;
+                programs--;
+            }
+            if (entry->total == 0) {
+                auto prev = it;
+                ++it;  // erase invalidates the current position; step forward, the loop steps back
+                lru.erase(prev);
+                entries.erase(entry->filter);
+                delete entry;
+            }
+        }
     }
 };
 
-LRUCache<std::string> cache(100);
+static ProgramCache cache;
 
 std::string FromNapiString(napi_env env, napi_value value) {
     size_t str_size;
@@ -383,60 +371,36 @@ napi_value ExecSync(napi_env env, napi_callback_info info) {
         return nullptr;
     }
 
-    struct err_data err_msg;
-    JqFilterWrapper* wrapper;
-
-    DEBUG_LOG("[SYNC] ExecSync called with filter='%s'", filter.c_str());
-
-    wrapper = cache.get(filter);
-    if (wrapper == nullptr) {
-        DEBUG_LOG("[SYNC] Creating new wrapper for filter='%s'", filter.c_str());
-        jq_state* jq;
-        jq = jq_init();
-        jq_set_error_cb(jq, throw_err_cb, &err_msg);
-        if (!jq_compile(jq, filter.c_str())) {
-            jq_teardown(&jq);
-            napi_throw_error(env, nullptr, err_msg.buf);
-            return nullptr;
-        }
-        if (jq == nullptr) {
-            napi_throw_error(env, nullptr, "Failed to initialize jq");
-            return nullptr;
-        }
-        wrapper = new JqFilterWrapper(jq, filter);
-        cache.put(filter, wrapper );
+    ProgramCache::Entry* entry;
+    std::string compile_err;
+    jq_state* jq = cache.acquire(filter, &entry, compile_err);
+    if (jq == nullptr) {
+        napi_throw_error(env, nullptr, compile_err.c_str());
+        return nullptr;
     }
 
     jv input = jv_parse(json.c_str());
     if (!jv_is_valid(input)) {
-        // The wrapper isn't locked yet, so release only the cache reference.
         jv_free(input);
-        cache.dec_refcnt(wrapper);
+        cache.release(entry, jq);
         napi_throw_error(env, nullptr, "Invalid JSON input");
         return nullptr;
     }
 
-    wrapper->lock();
-    jq_set_input_cb(wrapper->get_jq(), NULL, NULL);
-
-    jq_start(wrapper->get_jq(), input, 0);
-    jv result = jq_next(wrapper->get_jq(), global_timeout_sec);
+    jq_set_input_cb(jq, NULL, NULL);
+    jq_start(jq, input, 0);
+    jv result = jq_next(jq, global_timeout_sec);
 
     napi_value ret;
     napi_create_object(env, &ret);
     std::string err_msg_conversion;
     bool success = jv_object_to_napi("value",env,result,ret,err_msg_conversion);
+    jv_free(result);
+    cache.release(entry, jq);
     if(!success){
         napi_throw_error(env, nullptr, err_msg_conversion.c_str());
-        jv_free(result);
-        wrapper->unlock();
-        cache.dec_refcnt(wrapper);
         return nullptr;
     }
-
-    jv_free(result);
-    wrapper->unlock();
-    cache.dec_refcnt(wrapper);
     return ret;
 }
 
@@ -459,69 +423,50 @@ void ExecuteAsync(napi_env env, void* data) {
     AsyncWork* work = static_cast<AsyncWork*>(data);
     ASYNC_DEBUG_LOG(work, "ExecuteAsync started for filter='%s'", work->filter.c_str());
 
-    struct err_data err_msg;
-    JqFilterWrapper* wrapper;
-
-    wrapper = cache.get(work->filter);
-    if (wrapper == nullptr) {
-        ASYNC_DEBUG_LOG(work, "Creating new jq wrapper for filter='%s'", work->filter.c_str());
-        jq_state* jq;
-        jq = jq_init();
-        jq_set_error_cb(jq, throw_err_cb, &err_msg);
-        if (!jq_compile(jq, work->filter.c_str())) {
-            ASYNC_DEBUG_LOG(work, "jq compilation failed");
-            jq_teardown(&jq);
-            work->error = err_msg.buf;
-            work->success = false;
-            return;
-        }
-        wrapper=new JqFilterWrapper(jq, work->filter);
-        cache.put(work->filter, wrapper );
+    ProgramCache::Entry* entry;
+    jq_state* jq = cache.acquire(work->filter, &entry, work->error);
+    if (jq == nullptr) {
+        work->success = false;
+        return;
     }
 
     jv input = jv_parse_sized(work->json.c_str(), work->json.size());
-    ASYNC_DEBUG_LOG(work, "JSON input parsed");
-
     if (!jv_is_valid(input)) {
-        ASYNC_DEBUG_LOG(work, "Invalid JSON input");
         work->error = "Invalid JSON input";
         work->success = false;
-        // The wrapper isn't locked yet, so release only the cache reference.
         jv_free(input);
-        cache.dec_refcnt(wrapper);
+        cache.release(entry, jq);
         return;
     }
-    wrapper->lock();
-    jq_set_input_cb(wrapper->get_jq(), NULL, NULL);
-    jq_start(wrapper->get_jq(), input, 0);
-    ASYNC_DEBUG_LOG(work, "jq execution started");
+    jq_set_input_cb(jq, NULL, NULL);
+    jq_start(jq, input, 0);
 
-    jv result=jq_next(wrapper->get_jq(), work->timeout_sec);
+    // The result is serialized before the program goes back: its values may share memory with
+    // the program's state, and jv reference counts are not thread-safe.
+    jv result = jq_next(jq, work->timeout_sec);
     if(jv_get_kind(result) == JV_KIND_INVALID){
         jv msg = jv_invalid_get_msg(jv_copy(result));
-
         if (jv_get_kind(msg) == JV_KIND_STRING) {
             work->error = std::string("jq: error: ") + jv_string_value(msg);
-            jv_free(msg);
             work->success=false;
         }else{
             work->is_undefined = true;
             work->success=true;
         }
+        jv_free(msg);
+        jv_free(result);
     }else{
         jv dump  = jv_dump_string(result, JV_PRINT_INVALID);
         if(jv_is_valid(dump)){
             work->result = jv_string_value(dump);
             work->success = true;
         }else{
-            ASYNC_DEBUG_LOG(work, "failed to get result");
             work->error = "failed to get result";
             work->success = false;
         }
         jv_free(dump);
     }
-    wrapper->unlock();
-    cache.dec_refcnt(wrapper);
+    cache.release(entry, jq);
 
     ASYNC_DEBUG_LOG(work, "jq execution finished - got result, %s", work->result.c_str());
 }
@@ -708,7 +653,7 @@ napi_value SetCacheSize(napi_env env, napi_callback_info info) {
     size_t old_size = global_cache_size;
 
     global_cache_size = validate_cache_size(static_cast<size_t>(new_size));
-    cache.resize(global_cache_size);  // Update cache size
+    cache.resize(global_cache_size);
 
     napi_value result;
     napi_create_int64(env, global_cache_size, &result);
@@ -732,6 +677,9 @@ napi_value Init(napi_env env, napi_value exports) {
         napi_throw_error(env, nullptr, "Failed to initialize oniguruma");
         return nullptr;
     }
+
+    // At most one call per threadpool thread plus the main thread runs a filter at once.
+    cache.set_per_filter_idle_cap(get_uv_thread_pool_size() + 1);
 
     napi_create_function(env, "execSync", NAPI_AUTO_LENGTH, ExecSync, nullptr, &exec_sync);
     napi_create_function(env, "execAsync", NAPI_AUTO_LENGTH, ExecAsync, nullptr, &exec_async);
