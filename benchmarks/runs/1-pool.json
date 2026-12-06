@@ -1,0 +1,86 @@
+{
+  "hot-small": {
+    "name": "hot-small",
+    "calls": 20000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 41210,
+    "p50_ms": 0.406,
+    "p99_ms": 1.129,
+    "main_busy_ms": 395,
+    "wall_ms": 485,
+    "rss_mb": 55
+  },
+  "hot-large": {
+    "name": "hot-large",
+    "calls": 1000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 636,
+    "p50_ms": 30.229,
+    "p99_ms": 44.825,
+    "main_busy_ms": 1035,
+    "wall_ms": 1573,
+    "rss_mb": 119
+  },
+  "one-filter": {
+    "name": "one-filter",
+    "calls": 20000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 97331,
+    "p50_ms": 0.194,
+    "p99_ms": 0.402,
+    "main_busy_ms": 202,
+    "wall_ms": 205,
+    "rss_mb": 54
+  },
+  "many-filters": {
+    "name": "many-filters",
+    "calls": 10000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 3290,
+    "p50_ms": 5.65,
+    "p99_ms": 9.868,
+    "main_busy_ms": 387,
+    "wall_ms": 3040,
+    "rss_mb": 74
+  },
+  "template-async": {
+    "name": "template-async",
+    "calls": 300,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 318,
+    "p50_ms": 55.944,
+    "p99_ms": 107.833,
+    "main_busy_ms": 821,
+    "wall_ms": 943,
+    "rss_mb": 95
+  },
+  "sync-small": {
+    "name": "sync-small",
+    "calls": 20000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 12452,
+    "p50_ms": 0.027,
+    "p99_ms": 0.467,
+    "main_busy_ms": 0,
+    "wall_ms": 1606,
+    "rss_mb": 50
+  },
+  "sync-large": {
+    "name": "sync-large",
+    "calls": 500,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 181,
+    "p50_ms": 4.57,
+    "p99_ms": 11.193,
+    "main_busy_ms": 0,
+    "wall_ms": 2755,
+    "rss_mb": 106
+  }
+}
