@@ -12,7 +12,10 @@ const FILTERS = [
   '"\\(.big) \\(.n) \\(1.000) \\(.f + 0.2)"', '.int | tojson', '[.big, .big + 1]', '.big == 12345678901234567890',
   '.s', '.s | length', '.s | explode | implode', '.arr | sort', '.obj', '.obj | keys', '.obj | to_entries',
   'empty', 'null', '.nul', '.t', '.missing', '[.[] | numbers] | add', '.n * 1e308', '9007199254740993',
-  '[limit(3; range(10))]', '{"x": .int}', '.n | floor', '.small | tostring', '0.1 + 0.2', '1 / 3',
+  '[limit(3; range(10))]', '1.10', '[1.000, 1.5e3, 1E2]', '1.000 | tojson', '{a: 1.000} | tojson', '100000000000000000001',
+  '100000000000000000001 | tostring', '.big | tojson', '1.000 == 1', '[1.000, 1] | unique', '0.1 | tostring',
+  '"\\(1.10)"', '1e17 | tostring', '123456789012 | tostring', '.f * 3 | tostring', '[.big] | tojson | fromjson',
+  '"12345678901234567890" | tonumber', '"1.000" | tonumber | tostring', '-1.5e-10 | tostring', '3 / 2 | tostring', '{"x": .int}', '.n | floor', '.small | tostring', '0.1 + 0.2', '1 / 3',
   '"\\u0000x"', '[splits(", ")]?', 'error("boom")', '.n | @text', '.arr | @csv', '-0', '-0 | tostring',
 ];
 const enc = (v) => JSON.stringify(v, (k, x) => (typeof x === 'number' && !Number.isFinite(x) ? `#${x}` : Object.is(x, -0) ? '#-0' : x === undefined ? '#undefined' : x)) ?? '#undefined';
