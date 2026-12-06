@@ -162,7 +162,11 @@ public:
             }
         }
         programs--;
-        drop_if_empty(entry);
+        if (entry->total == 0 && !entry->failed) {
+            lru.erase(entry->lru_pos);
+            entries.erase(entry->filter);
+            delete entry;
+        }
         return nullptr;
     }
 
@@ -219,13 +223,6 @@ private:
     size_t budget = 100;
     Stats stats;
     size_t per_filter_idle_cap = 5;
-
-    void drop_if_empty(Entry* entry) {
-        if (entry->total != 0 || entry->failed) return;
-        lru.erase(entry->lru_pos);
-        entries.erase(entry->filter);
-        delete entry;
-    }
 
     /* Frees idle programs from the least recently used filters until the budget holds. Programs in use
      * are never freed here; they come back through release. Caller holds the lock. */
