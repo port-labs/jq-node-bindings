@@ -18,6 +18,8 @@ const SCENARIOS = {
   'bad-filters': { mode: 'async', filters: 'with-bad', entity: 'small', calls: 20000, concurrency: 20 },
   // Mapping-style template render: 30 jq expressions per entity.
   'template-async': { mode: 'template', entity: 'medium', calls: 300, concurrency: 20 },
+  // jq load plus file reads, which use libuv's threadpool: shows whether jq holds up other I/O.
+  'io-under-load': { mode: 'io', filters: 'hot', entity: 'large', calls: 1000, concurrency: 20 },
   'sync-small': { mode: 'sync', filters: 'hot', entity: 'small', calls: 20000 },
   'sync-large': { mode: 'sync', filters: 'hot', entity: 'large', calls: 500 },
 };
@@ -69,6 +71,7 @@ async function runChild(name) {
   const entities = Array.from({ length: 50 }, (_, i) => entity(s.entity, i));
   const tpl = s.mode === 'template' ? template() : null;
   const lat = new Float64Array(s.calls);
+  let ioLat = null, readers = null, stopReaders = null;
   let errors = 0;
 
   // Warm-up outside the measured window for hot sets (compiles), not for many-filters.
@@ -86,6 +89,21 @@ async function runChild(name) {
     }
   } else {
     let next = 0;
+    if (s.mode === 'io') {
+      // Readers run while jq calls are in flight; their latency is the metric.
+      const fsp = require('fs/promises');
+      ioLat = [];
+      let stop = false;
+      const reader = async () => {
+        while (!stop) {
+          const a = performance.now();
+          await fsp.readFile(__filename);
+          ioLat.push(performance.now() - a);
+        }
+      };
+      readers = Array.from({ length: 4 }, reader);
+      stopReaders = () => { stop = true; return Promise.all(readers); };
+    }
     const worker = async () => {
       while (next < s.calls) {
         const i = next++;
@@ -102,6 +120,7 @@ async function runChild(name) {
       }
     };
     await Promise.all(Array.from({ length: s.concurrency }, worker));
+    if (stopReaders) await stopReaders();
   }
   const wall = performance.now() - t0;
   const elu = performance.eventLoopUtilization(elu0);
@@ -117,6 +136,10 @@ async function runChild(name) {
     wall_ms: Math.round(wall),
     rss_mb: Math.round(process.resourceUsage().maxRSS / 1024),
   };
+  if (ioLat) {
+    const io = ioLat.sort((x, y) => x - y);
+    Object.assign(out, { io_reads: io.length, io_p50_ms: +pct(io, 50).toFixed(3), io_p99_ms: +pct(io, 99).toFixed(3) });
+  }
   if (jq.getStats) out.stats = jq.getStats();
   process.stdout.write(JSON.stringify(out));
 }
@@ -149,10 +172,12 @@ function main() {
     }
     if (!rows.length) continue;
     const m = { name, calls: rows[0].calls, runs: rows.length };
-    for (const k of ['errors', 'ops_s', 'p50_ms', 'p99_ms', 'main_busy_ms', 'wall_ms', 'rss_mb']) m[k] = median(rows.map((x) => x[k]));
+    for (const k of ['errors', 'ops_s', 'p50_ms', 'p99_ms', 'main_busy_ms', 'wall_ms', 'rss_mb', 'io_reads', 'io_p50_ms', 'io_p99_ms']) {
+      if (rows[0][k] !== undefined) m[k] = median(rows.map((x) => x[k]));
+    }
     if (rows[0].stats) m.stats = rows[rows.length - 1].stats;
     results[name] = m;
-    console.log(`${name.padEnd(15)} ops/s=${String(m.ops_s).padStart(7)} p50=${m.p50_ms}ms p99=${m.p99_ms}ms main=${m.main_busy_ms}ms wall=${m.wall_ms}ms rss=${m.rss_mb}MB errors=${m.errors}`);
+    console.log(`${name.padEnd(15)} ops/s=${String(m.ops_s).padStart(7)} p50=${m.p50_ms}ms p99=${m.p99_ms}ms main=${m.main_busy_ms}ms wall=${m.wall_ms}ms rss=${m.rss_mb}MB errors=${m.errors}${m.io_reads !== undefined ? ` io_reads=${m.io_reads} io_p50=${m.io_p50_ms}ms io_p99=${m.io_p99_ms}ms` : ''}`);
   }
   const out = get('--out', null);
   if (out) fs.writeFileSync(out, JSON.stringify(results, null, 2));

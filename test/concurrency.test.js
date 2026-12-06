@@ -5,7 +5,7 @@ const fixture = path.join(__dirname, 'fixtures', 'concurrent-invalid-input.js');
 
 const run = (mode) =>
   spawnSync(process.execPath, [fixture, mode], {
-    env: { ...process.env, UV_THREADPOOL_SIZE: '8' },
+    env: { ...process.env, JQ_NODE_BINDINGS_THREADS: '8' },
     encoding: 'utf8',
     timeout: 60000,
   });

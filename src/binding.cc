@@ -5,8 +5,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
+#include <memory>
 #include <mutex>
 #include <vector>
+#include <deque>
+#include <thread>
+#include <condition_variable>
 
 #include "src/binding.h"
 #include "oniguruma.h"
@@ -15,19 +19,19 @@
 static size_t global_cache_size = 100;
 static unsigned int global_timeout_sec = 5;
 
-static size_t get_uv_thread_pool_size() {
-    const char* uv_threads = getenv("UV_THREADPOOL_SIZE");
-    if (uv_threads != nullptr) {
-        int thread_count = atoi(uv_threads);
-        if (thread_count > 0) {
-            return static_cast<size_t>(thread_count);
-        }
-    }
-    return 4;  // libuv's default
+/* execAsync runs on the addon's own threads, not libuv's threadpool, so jq can't hold up fs, dns
+ * and zlib work queued there. JQ_NODE_BINDINGS_THREADS sets how many; 4 matches libuv's default. */
+static size_t jq_thread_count() {
+    static const size_t count = [] {
+        const char* value = getenv("JQ_NODE_BINDINGS_THREADS");
+        int n = value != nullptr ? atoi(value) : 0;
+        return n > 0 ? static_cast<size_t>(n) : static_cast<size_t>(4);
+    }();
+    return count;
 }
 
 static size_t validate_cache_size(size_t requested_size) {
-    size_t min_size = get_uv_thread_pool_size();
+    size_t min_size = jq_thread_count();
     size_t new_size = std::max(requested_size, min_size);
     if(requested_size < min_size){
         return min_size;
@@ -253,7 +257,8 @@ private:
     }
 };
 
-static ProgramCache cache;
+// Never freed: jq threads may still use it while exit() runs static destructors.
+static ProgramCache& cache = *new ProgramCache();
 
 std::string FromNapiString(napi_env env, napi_value value) {
     size_t str_size;
@@ -410,6 +415,17 @@ napi_value ExecSync(napi_env env, napi_callback_info info) {
     return ret;
 }
 
+/* Per Node environment (the main thread and each Worker): the thread-safe function that brings
+ * results back to its JS thread, and how many calls are in flight. Only that JS thread touches
+ * pending. Node frees the thread-safe function when the environment shuts down, even while jq
+ * threads still hold it, so jq threads call it only under mutex and while closed is false. */
+struct EnvData {
+    napi_threadsafe_function tsfn;
+    size_t pending = 0;
+    std::mutex mutex;
+    bool closed = false;
+};
+
 struct AsyncWork {
     /* input */
     std::string json;
@@ -417,7 +433,7 @@ struct AsyncWork {
     unsigned int timeout_sec;
     /* promise */
     napi_deferred deferred;
-    napi_async_work async_work;
+    std::shared_ptr<EnvData> env_data;  // outlives the environment if a jq thread still holds the work
     /* output */
     bool is_undefined;
     std::string result;
@@ -425,8 +441,8 @@ struct AsyncWork {
     bool success;
 };
 
-void ExecuteAsync(napi_env env, void* data) {
-    AsyncWork* work = static_cast<AsyncWork*>(data);
+/* Runs on a jq thread. */
+static void RunJq(AsyncWork* work) {
 
     ProgramCache::Entry* entry;
     jq_state* jq = cache.acquire(work->filter, &entry, work->error);
@@ -483,25 +499,22 @@ void reject_with_error_message(napi_env env, napi_deferred deferred, std::string
     napi_reject_deferred(env, deferred, error_obj);
 }
 
-void CompleteAsync(napi_env env, napi_status status, void* data) {
+/* Runs on the JS thread that called execAsync. */
+static void CompleteOnJsThread(napi_env env, napi_value, void*, void* data) {
     AsyncWork* work = static_cast<AsyncWork*>(data);
-   bool cleanup_done = false;
+    if (env == nullptr) {  // the environment is shutting down
+        delete work;
+        return;
+    }
+    EnvData* env_data = work->env_data.get();
+    if (--env_data->pending == 0) {
+        // Nothing in flight: don't keep the process alive.
+        napi_unref_threadsafe_function(env, env_data->tsfn);
+    }
 
-    auto cleanup = [&]() {
-        if (!cleanup_done) {
-            napi_delete_async_work(env, work->async_work);
-            delete work;
-            cleanup_done = true;
-        }
-    };
-
-    if(status != napi_ok || !work->success){
-        std::string error_message = work->error;
-        if(error_message == ""){
-            error_message = "Got error from async work";
-        }
-        reject_with_error_message(env, work->deferred, error_message);
-        cleanup();
+    if (!work->success) {
+        reject_with_error_message(env, work->deferred, work->error.empty() ? "Got error from async work" : work->error);
+        delete work;
         return;
     }
     // Resolve with the JSON text and let JS parse it: JSON.parse builds the value much faster than
@@ -511,11 +524,60 @@ void CompleteAsync(napi_env env, napi_status status, void* data) {
         napi_get_undefined(env, &ret);
     } else if (napi_create_string_utf8(env, work->result.data(), work->result.size(), &ret) != napi_ok) {
         reject_with_error_message(env, work->deferred, "error creating napi string");
-        cleanup();
+        delete work;
         return;
     }
     napi_resolve_deferred(env, work->deferred, ret);
-    cleanup();
+    delete work;
+}
+
+/* The addon's jq threads and their queue. Allocated once and never freed: the threads run until the
+ * process exits, and destroying the mutex or queue at exit under them would crash. */
+class JqThreads {
+public:
+    explicit JqThreads(size_t count) {
+        for (size_t i = 0; i < count; i++) std::thread(&JqThreads::run, this).detach();
+    }
+
+    void push(AsyncWork* work) {
+        {
+            std::lock_guard<std::mutex> guard(mutex);
+            queue.push_back(work);
+        }
+        ready.notify_one();
+    }
+
+private:
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::deque<AsyncWork*> queue;
+
+    void run() {
+        for (;;) {
+            AsyncWork* work;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                ready.wait(lock, [this] { return !queue.empty(); });
+                work = queue.front();
+                queue.pop_front();
+            }
+            RunJq(work);
+            std::shared_ptr<EnvData> env_data = work->env_data;
+            {
+                std::lock_guard<std::mutex> guard(env_data->mutex);
+                if (!env_data->closed &&
+                    napi_call_threadsafe_function(env_data->tsfn, work, napi_tsfn_nonblocking) == napi_ok) {
+                    work = nullptr;  // the JS thread owns it now
+                }
+            }
+            delete work;  // the environment is shutting down; nobody waits for the promise
+        }
+    }
+};
+
+static JqThreads* jq_threads() {
+    static JqThreads* threads = new JqThreads(jq_thread_count());
+    return threads;
 }
 
 napi_value ExecAsync(napi_env env, napi_callback_info info) {
@@ -564,14 +626,19 @@ napi_value ExecAsync(napi_env env, napi_callback_info info) {
     }
     work->success = false;
 
+    std::shared_ptr<EnvData>* env_data;
+    if (napi_get_instance_data(env, reinterpret_cast<void**>(&env_data)) != napi_ok || env_data == nullptr) {
+        delete work;
+        napi_throw_error(env, nullptr, "jq-node-bindings is not initialized");
+        return nullptr;
+    }
+    work->env_data = *env_data;
     napi_create_promise(env, &work->deferred, &promise);
-
-    napi_value resource_name;
-    napi_create_string_utf8(env, "ExecAsync", NAPI_AUTO_LENGTH, &resource_name);
-
-    napi_create_async_work(env, nullptr, resource_name, ExecuteAsync, CompleteAsync, work, &work->async_work);
-    napi_queue_async_work(env, work->async_work);
-
+    if ((*env_data)->pending++ == 0) {
+        // Calls are in flight: keep the process alive until they complete.
+        napi_ref_threadsafe_function(env, (*env_data)->tsfn);
+    }
+    jq_threads()->push(work);
     return promise;
 }
 
@@ -639,8 +706,30 @@ napi_value Init(napi_env env, napi_value exports) {
         return nullptr;
     }
 
-    // At most one call per threadpool thread plus the main thread runs a filter at once.
-    cache.set_per_filter_idle_cap(get_uv_thread_pool_size() + 1);
+    auto env_data = std::make_shared<EnvData>();
+    napi_value tsfn_name;
+    napi_create_string_utf8(env, "jq-node-bindings", NAPI_AUTO_LENGTH, &tsfn_name);
+    if (napi_create_threadsafe_function(env, nullptr, nullptr, tsfn_name, 0, 1, nullptr, nullptr,
+                                        nullptr, CompleteOnJsThread, &env_data->tsfn) != napi_ok) {
+        napi_throw_error(env, nullptr, "Failed to create the jq completion queue");
+        return nullptr;
+    }
+    napi_unref_threadsafe_function(env, env_data->tsfn);
+    // Cleanup hooks run in reverse order of registration, so this one runs before Node frees the
+    // thread-safe function registered above.
+    napi_add_env_cleanup_hook(env, [](void* arg) {
+        auto* data = static_cast<std::shared_ptr<EnvData>*>(arg);
+        {
+            std::lock_guard<std::mutex> guard((*data)->mutex);
+            (*data)->closed = true;
+        }
+        delete data;
+    }, new std::shared_ptr<EnvData>(env_data));
+    napi_set_instance_data(env, new std::shared_ptr<EnvData>(env_data),
+        [](napi_env, void* data, void*) { delete static_cast<std::shared_ptr<EnvData>*>(data); }, nullptr);
+
+    // At most one call per jq thread plus the main thread runs a filter at once.
+    cache.set_per_filter_idle_cap(jq_thread_count() + 1);
 
     napi_create_function(env, "execSync", NAPI_AUTO_LENGTH, ExecSync, nullptr, &exec_sync);
     napi_create_function(env, "execAsync", NAPI_AUTO_LENGTH, ExecAsync, nullptr, &exec_async);
