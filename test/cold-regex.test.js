@@ -14,7 +14,7 @@ describe('jq - first regex use in a fresh process', () => {
         encoding: 'utf8',
         timeout: 30000,
       });
-      if (status !== 0 || stdout !== JSON.stringify({ ok: 180, errors: 0 })) {
+      if (status !== 0 || stdout !== JSON.stringify({ ok: 180, wrong: 0, errors: 0 })) {
         failures.push({ status, signal, stdout, stderr: stderr.slice(0, 200) });
       }
     }

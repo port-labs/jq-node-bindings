@@ -720,9 +720,18 @@ napi_value Init(napi_env env, napi_value exports) {
 
     // jq never calls onig_initialize, so oniguruma initializes itself on the first regex
     // compile without a lock. Threads compiling their first regex at the same time corrupt
-    // the heap. Initialize it here, on the main thread, before any jq call can run.
-    OnigEncoding encodings[] = {ONIG_ENCODING_UTF8};
-    onig_initialize(encodings, 1);
+    // the heap. Initialize it here, before any jq call can run. Init runs per Worker too;
+    // the function-local static runs the init once even when two Workers load at once.
+    // No onig_end: Node never unloads addons, so it would only run at exit, possibly while
+    // threadpool threads still compile regexes.
+    static const int onig_status = [] {
+        OnigEncoding encodings[] = {ONIG_ENCODING_UTF8};
+        return onig_initialize(encodings, 1);
+    }();
+    if (onig_status != ONIG_NORMAL) {
+        napi_throw_error(env, nullptr, "Failed to initialize oniguruma");
+        return nullptr;
+    }
 
     napi_create_function(env, "execSync", NAPI_AUTO_LENGTH, ExecSync, nullptr, &exec_sync);
     napi_create_function(env, "execAsync", NAPI_AUTO_LENGTH, ExecAsync, nullptr, &exec_async);
