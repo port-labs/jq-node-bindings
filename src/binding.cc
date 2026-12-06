@@ -243,21 +243,16 @@ static ProgramCache cache;
 
 std::string FromNapiString(napi_env env, napi_value value) {
     size_t str_size;
-    size_t str_size_out;
-    napi_status status;
-    status=napi_get_value_string_utf8(env, value, nullptr, 0, &str_size);
+    napi_status status=napi_get_value_string_utf8(env, value, nullptr, 0, &str_size);
     if(!CheckNapiStatus(env,status,"error loading string lenth")){
         return "";
     }
-    char* str = new char[str_size + 1];
-    status=napi_get_value_string_utf8(env, value, str, str_size + 1, &str_size_out);
+    // Write straight into the string's buffer; napi also writes the terminating NUL at [size].
+    std::string result(str_size, '\0');
+    status=napi_get_value_string_utf8(env, value, &result[0], str_size + 1, &str_size);
     if(!CheckNapiStatus(env,status,"error loading string")){
-        delete[] str;
         return "";
     }
-
-    std::string result(str);
-    delete[] str;
     return result;
 }
 
@@ -379,7 +374,7 @@ napi_value ExecSync(napi_env env, napi_callback_info info) {
         return nullptr;
     }
 
-    jv input = jv_parse(json.c_str());
+    jv input = jv_parse_sized(json.c_str(), json.size());
     if (!jv_is_valid(input)) {
         jv_free(input);
         cache.release(entry, jq);
@@ -502,40 +497,19 @@ void CompleteAsync(napi_env env, napi_status status, void* data) {
         cleanup();
         return;
     }
-    napi_handle_scope scope;
-    status = napi_open_handle_scope(env, &scope);
-    if (status != napi_ok) {
-        reject_with_error_message(env, work->deferred, "Failed to create handle scope");
+    // Resolve with the JSON text and let JS parse it: JSON.parse builds the value much faster than
+    // parsing it again into jq values and converting those one property at a time.
+    napi_value ret;
+    if (work->is_undefined) {
+        napi_get_undefined(env, &ret);
+    } else if (napi_create_string_utf8(env, work->result.data(), work->result.size(), &ret) != napi_ok) {
+        reject_with_error_message(env, work->deferred, "error creating napi string");
         cleanup();
         return;
     }
-
-        napi_value ret;
-
-        status=napi_create_object(env, &ret);
-
-        jv result_jv;
-        if(work->is_undefined){
-            result_jv = jv_invalid();
-        }else{
-            result_jv= jv_parse(work->result.c_str());
-        }
-        std::string err_msg_conversion;
-        bool success = jv_object_to_napi("value", env, result_jv, ret,err_msg_conversion);
-        jv_free(result_jv);
-
-        if(!success){
-            reject_with_error_message(env, work->deferred, err_msg_conversion);
-            cleanup();
-            napi_close_handle_scope(env, scope);
-            return;
-        }
-        napi_resolve_deferred(env, work->deferred, ret);
+    napi_resolve_deferred(env, work->deferred, ret);
     cleanup();
-    napi_close_handle_scope(env, scope);
 }
-
-
 
 napi_value ExecAsync(napi_env env, napi_callback_info info) {
     napi_handle_scope scope;
