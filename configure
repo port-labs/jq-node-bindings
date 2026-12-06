@@ -33,7 +33,6 @@ esac
 CPPFLAGS=-D_REENTRANT ./configure CFLAGS="${CFLAGS}" \
             --disable-maintainer-mode \
             --with-oniguruma=builtin \
-            --disable-decnum \
             --enable-static \
             --libdir="${scriptdir}/build/deps" \
             --prefix="${scriptdir}/build/deps" $*
