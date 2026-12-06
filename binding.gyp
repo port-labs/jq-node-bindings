@@ -3,7 +3,10 @@
         {
             "target_name": "jq-node-bindings",
             "sources": [
-                "src/binding.cc"
+                "src/binding.cc",
+                "src/exec_async.cc",
+                "src/napi_convert.cc",
+                "src/program_cache.cc"
             ],
             "include_dirs": [
                 "<!(node -p \"require('node-addon-api').include_dir\")",
