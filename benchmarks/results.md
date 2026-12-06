@@ -6,26 +6,31 @@ Raw runs are in `runs/`. Scenarios are described at the top of `bench.js`.
 
 ## Baseline (038c4ab) vs final (this branch)
 
-From `runs/7-final-baseline.json` and `runs/7-final.json`, run back to back.
+The branch ships with decNumber on (see "Tried and dropped"). Before: `runs/7-final-baseline.json`.
+After: `runs/8-final-decnum-on.json`. The decNumber-off column (`runs/7-final.json`) shows what
+dropping it would add.
 
-| Scenario | ops/s before | ops/s after | x | p99 before | p99 after | main thread ms before | after |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| hot-small (calc-property shape) | 16,934 | 127,684 | 7.5 | 2.68 ms | 0.35 ms | 422 | 156 |
-| hot-large (2000-item entity) | 596 | 1,928 | 3.2 | 58.0 ms | 15.8 ms | 1105 | 429 |
-| one-filter | 30,782 | 252,142 | 8.2 | 1.28 ms | 0.19 ms | 473 | 79 |
-| many-filters (2000 filters, cache 1000) | 3,333 | 6,793 | 2.0 | 13.0 ms | 5.0 ms | 480 | 343 |
-| bad-filters (2 of 10 don't compile) | 19,424 | 147,009 | 7.6 | 2.23 ms | 0.36 ms | 518 | 135 |
-| template-async (30 expressions) | 352 | 1,074 | 3.1 | 67.8 ms | 22.3 ms | 669 | 175 |
-| io-under-load: jq calls | 609 | 1,670 | 2.7 | 51.3 ms | 27.3 ms | 1119 | 590 |
-| io-under-load: file reads p99 | | | | 142.9 ms | 13.1 ms | | |
-| sync-small | 12,801 | 39,134 | 3.1 | 0.45 ms | 0.13 ms | | |
-| sync-large | 177 | 518 | 2.9 | 12.0 ms | 4.1 ms | | |
+| Scenario | ops/s before | ops/s after | x | p99 before | p99 after | main ms before | main ms after | ops/s decNumber off |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| hot-small (calc-property shape) | 16,934 | 96,315 | 5.7 | 2.68 ms | 0.68 ms | 422 | 203 | 127,684 |
+| hot-large (2000-item entity) | 596 | 1,567 | 2.6 | 58.0 ms | 25.8 ms | 1105 | 508 | 1,928 |
+| one-filter | 30,782 | 175,770 | 5.7 | 1.28 ms | 0.40 ms | 473 | 114 | 252,142 |
+| many-filters (2000 filters, cache 1000) | 3,333 | 6,429 | 1.9 | 13.0 ms | 8.8 ms | 480 | 419 | 6,793 |
+| bad-filters (2 of 10 don't compile) | 19,424 | 150,989 | 7.8 | 2.23 ms | 0.34 ms | 518 | 132 | 147,009 |
+| template-async (30 expressions) | 352 | 971 | 2.8 | 67.8 ms | 25.1 ms | 669 | 216 | 1,074 |
+| io-under-load: jq calls | 609 | 1,574 | 2.6 | 51.3 ms | 27.6 ms | 1119 | 622 | 1,670 |
+| io-under-load: file reads p99 | | | | 142.9 ms | 10.5 ms | | | |
+| sync-small | 12,801 | 37,511 | 2.9 | 0.45 ms | 0.14 ms | | | 39,134 |
+| sync-large | 177 | 505 | 2.9 | 12.0 ms | 4.0 ms | | | 518 |
 
-Peak RSS is unchanged within 1 to 6 MB in every scenario.
+Run to run noise is 10 to 20% on the fastest scenarios: a 5-run rerun of the final build gave
+hot-small 114,255, one-filter 192,012, template-async 982 ops/s.
 
-Linux (`jq-lock-repro` Docker image, arm64, same script), before vs after: hot-small 19.3k to 133k,
-hot-large 822 to 1,867, template-async 467 to 1,040, sync-large 203 to 398, file-read p99 under jq
-load 94 ms to 16.7 ms.
+Peak RSS is unchanged within 1 to 9 MB in every scenario.
+
+Linux (`jq-lock-repro` Docker image, arm64, same script, decNumber off build), before vs after:
+hot-small 19.3k to 133k, hot-large 822 to 1,867, template-async 467 to 1,040, sync-large 203 to 398,
+file-read p99 under jq load 94 ms to 16.7 ms.
 
 ## Per item
 
@@ -66,7 +71,7 @@ What each item bought:
    longer recompiled on every call.
 4. **Own jq threads.** Throughput flat; file reads under jq load: p99 126 ms to 1.6 ms (`runs/4`).
    jq no longer blocks fs, dns.lookup, zlib and crypto on libuv's pool.
-5. **decNumber off.** +9% on hot filters, +3 to 5% elsewhere (at -O2). Changes output, see below.
+5. **decNumber off.** Dropped, see below.
 6. **-O2.** The build passed CFLAGS without `-O`, so jq and oniguruma were compiled at -O0. jq's
    parser goes from 33 MB/s to 105 MB/s. 2.9 to 3.4x on every scenario.
 
@@ -78,15 +83,20 @@ What each item bought:
   affects jq.
 - Async: a string containing a NUL byte is returned whole (it was cut at the NUL). NaN and
   Infinity results are unchanged.
-- decNumber off (`runs/5-decnum-off-diff.txt`, 48 differences over 75 filters x 4 paths): literals
+- None from decNumber: it was turned off in one commit and back on in the next. For the record,
+  what turning it off would change (`runs/5-decnum-off-diff.txt`, 48 differences over 75 filters x 4 paths): literals
   print canonically (`1.000` to `1`), large literals print as `1e+20`, exponents as `1e-07` instead of
   `1E-7` (also for input values in `tostring` and string interpolation), `12345678901234567890 ==
   12345678901234567890` compares as doubles, and `1e1000` in async gives `1.797e308` instead of
   Infinity.
-- Without decNumber, the oniguruma init race is much harder to hit: with `onig_initialize`
-  removed, `test/cold-regex.test.js`'s fixture crashed 1 to 4 of 300 Linux processes before the
-  decNumber commit and 0 of 300 after it. The init stays; the test just catches its removal far
-  less often while decNumber is off.
+
+## cold-regex test sensitivity
+
+With `onig_initialize` removed, the fixture in `test/cold-regex.test.js` crashed Linux processes
+(heap errors) at these rates: 3 of 200 on 038c4ab; 9 of 1200 across the -O0 commits of this
+branch; 3 of 1500 on the final build. So the race is still there and the init is still needed, but
+the test's 100 processes catch a missing init about 1 time in 5 on this branch, against about 1 in
+2 before. Faster code (-O2) likely shrinks the race window (guess).
 
 ## Tried and dropped
 
@@ -95,6 +105,7 @@ What each item bought:
 | Sync result as JSON text | sync-small 12,741 vs 12,722 ops/s, sync-large 170 vs 177 | No gain, and it changes NaN/Infinity |
 | Memoize `formatFilter` | ~106 ns per call, under 0.5% | Not worth the code |
 | Sync jv to napi rewrite (`napi_set_element`, sized strings) | 187 vs 189 ops/s | No gain |
+| decNumber off (`--disable-decnum`) | 3-run medians: +33% hot-small, +43% one-filter, +23% hot-large, +11% template-async, +2 to 6% elsewhere; 5 runs: +12% hot-small, +31% one-filter | Changes number output in 48 of 300 checks |
 | Bigger default cache | a compile costs ~0.88 ms vs ~2.5 µs per cached call, but a program holds 3.5 to 33 KB | Tune per service with `getStats()` instead |
 
 ## How to try it
