@@ -12,41 +12,6 @@
 #include "oniguruma.h"
 
 
-// #ifdef DEBUG_MODE
-// static bool debug_enabled = true;
-// #else
-// static bool debug_enabled = false;
-// #endif
-
-// #define DEBUG_LOG(fmt, ...) \
-//     do { if (debug_enabled) printf("[DEBUG] " fmt "\n", ##__VA_ARGS__); } while (0)
-
-// #define ASYNC_DEBUG_LOG(work, fmt, ...) \
-//     do { if (debug_enabled) printf("[DEBUG][ASYNC][%p] " fmt "\n", (jv*)work, ##__VA_ARGS__); } while (0)
-
-// #define CACHE_DEBUG_LOG(cache, fmt, ...) \
-//     do { if (debug_enabled) printf("[DEBUG][CACHE][%p] " fmt "\n", (void*)cache, ##__VA_ARGS__); } while (0)
-
-// #define WRAPPER_DEBUG_LOG(wrapper, fmt, ...) \
-//     do { if (debug_enabled) printf("[DEBUG][WRAPPER:%p] " fmt "\n", (void*)wrapper, ##__VA_ARGS__); } while (0)
-#ifdef ENABLE_DEBUG  // We'll use ENABLE_DEBUG as our flag name
-#define DEBUG_ENABLED 1
-#else
-#define DEBUG_ENABLED 0
-#endif
-
-#ifdef ENABLE_DEBUG
-#define DEBUG_LOG(fmt, ...) fprintf(stderr, "[DEBUG] " fmt "\n", ##__VA_ARGS__)
-#define ASYNC_DEBUG_LOG(work, fmt, ...) fprintf(stderr, "[DEBUG][ASYNC][%p] " fmt "\n", (void*)work, ##__VA_ARGS__)
-#define CACHE_DEBUG_LOG(cache, fmt, ...) fprintf(stderr, "[DEBUG][CACHE][%p] " fmt "\n", (void*)cache, ##__VA_ARGS__)
-#define WRAPPER_DEBUG_LOG(wrapper, fmt, ...) fprintf(stderr, "[DEBUG][WRAPPER][%p] " fmt "\n", (void*)wrapper, ##__VA_ARGS__)
-#else
-#define DEBUG_LOG(fmt, ...) ((void)0)
-#define ASYNC_DEBUG_LOG(work, fmt, ...) ((void)0)
-#define CACHE_DEBUG_LOG(cache, fmt, ...) ((void)0)
-#define WRAPPER_DEBUG_LOG(wrapper, fmt, ...) ((void)0)
-#endif
-
 static size_t global_cache_size = 100;
 static unsigned int global_timeout_sec = 5;
 
@@ -65,7 +30,6 @@ static size_t validate_cache_size(size_t requested_size) {
     size_t min_size = get_uv_thread_pool_size();
     size_t new_size = std::max(requested_size, min_size);
     if(requested_size < min_size){
-        DEBUG_LOG("Requested cache size %zu adjusted to minimum %zu (UV thread pool size)",requested_size,min_size);
         return min_size;
     }
     return new_size;
@@ -111,6 +75,22 @@ public:
         std::vector<jq_state*> idle;
         size_t total = 0;  // idle + in use
         std::list<Entry*>::iterator lru_pos;
+        // A filter that failed to compile keeps its error, so a bad filter in a mapping isn't
+        // compiled again for every entity. It counts as one program against the budget.
+        bool failed = false;
+        std::string error;
+    };
+
+    struct Stats {
+        size_t hits = 0;             // calls served by an idle program
+        size_t compiles = 0;         // programs compiled
+        size_t compile_errors = 0;   // compiles that failed
+        size_t error_hits = 0;       // calls answered from a cached compile error
+        size_t evictions = 0;        // idle programs and cached errors freed for the budget
+        size_t programs = 0;
+        size_t idle_programs = 0;
+        size_t filters = 0;
+        size_t budget = 0;
     };
 
     /* Returns an idle or newly compiled program for filter, or nullptr with err set. */
@@ -130,7 +110,13 @@ public:
                 lru.splice(lru.begin(), lru, entry->lru_pos);
             }
             *entry_out = entry;
+            if (entry->failed) {
+                stats.error_hits++;
+                err = entry->error;
+                return nullptr;
+            }
             if (!entry->idle.empty()) {
+                stats.hits++;
                 jq_state* jq = entry->idle.back();
                 entry->idle.pop_back();
                 idle_programs--;
@@ -143,6 +129,7 @@ public:
         // Compile outside the lock: it is the slow part.
         struct err_data err_msg;
         err_msg.buf[0] = '\0';
+        bool compile_failed = false;
         jq_state* jq = jq_init();
         if (jq == nullptr) {
             err = "Failed to initialize jq";
@@ -150,19 +137,29 @@ public:
             jq_set_error_cb(jq, throw_err_cb, &err_msg);
             if (!jq_compile(jq, filter.c_str())) {
                 jq_teardown(&jq);
+                compile_failed = true;
                 err = err_msg.buf[0] ? err_msg.buf : "jq: compile error";
             } else {
                 jq_set_error_cb(jq, discard_err_cb, nullptr);
             }
         }
-        if (jq == nullptr) {
-            std::lock_guard<std::mutex> guard(mutex);
-            entry->total--;
-            programs--;
-            drop_if_empty(entry);
-            return nullptr;
+        std::lock_guard<std::mutex> guard(mutex);
+        stats.compiles++;
+        if (jq != nullptr) return jq;
+        entry->total--;
+        if (compile_failed) {
+            stats.compile_errors++;
+            if (!entry->failed && entry->total == 0) {
+                // Keep the entry as the cached error; it already counts as one program.
+                entry->failed = true;
+                entry->error = err;
+                cached_errors++;
+                return nullptr;
+            }
         }
-        return jq;
+        programs--;
+        drop_if_empty(entry);
+        return nullptr;
     }
 
     /* Gives a program back. Frees it instead when the filter already has enough idle programs. */
@@ -198,17 +195,29 @@ public:
         per_filter_idle_cap = cap;
     }
 
+    Stats get_stats() {
+        std::lock_guard<std::mutex> guard(mutex);
+        Stats s = stats;
+        s.programs = programs;
+        s.idle_programs = idle_programs;
+        s.filters = entries.size();
+        s.budget = budget;
+        return s;
+    }
+
 private:
     std::mutex mutex;
     std::unordered_map<std::string, Entry*> entries;
     std::list<Entry*> lru;  // most recently used first
     size_t programs = 0;    // all live programs, idle and in use
     size_t idle_programs = 0;
+    size_t cached_errors = 0;  // failed entries; each counts in programs
     size_t budget = 100;
+    Stats stats;
     size_t per_filter_idle_cap = 5;
 
     void drop_if_empty(Entry* entry) {
-        if (entry->total != 0) return;
+        if (entry->total != 0 || entry->failed) return;
         lru.erase(entry->lru_pos);
         entries.erase(entry->filter);
         delete entry;
@@ -218,7 +227,7 @@ private:
      * are never freed here; they come back through release. Caller holds the lock. */
     void evict_idle(std::vector<jq_state*>& to_free) {
         auto it = lru.end();
-        while (programs > budget && idle_programs > 0 && it != lru.begin()) {
+        while (programs > budget && idle_programs + cached_errors > 0 && it != lru.begin()) {
             --it;
             Entry* entry = *it;
             while (programs > budget && !entry->idle.empty()) {
@@ -227,6 +236,14 @@ private:
                 idle_programs--;
                 entry->total--;
                 programs--;
+                stats.evictions++;
+            }
+            if (entry->failed) {
+                // A cached error holds no program: drop it whole.
+                cached_errors--;
+                programs--;
+                stats.evictions++;
+                entry->failed = false;
             }
             if (entry->total == 0) {
                 auto prev = it;
@@ -331,9 +348,6 @@ bool jv_object_to_napi(std::string key, napi_env env, jv actual, napi_value ret,
             }
             break;
         }
-        // default:
-        //     napi_throw_error(env, nullptr, "Unsupported jv type");
-        //     break;
     }
     if(status != napi_ok){
         err_msg = "error creating napi object";
@@ -416,7 +430,6 @@ struct AsyncWork {
 
 void ExecuteAsync(napi_env env, void* data) {
     AsyncWork* work = static_cast<AsyncWork*>(data);
-    ASYNC_DEBUG_LOG(work, "ExecuteAsync started for filter='%s'", work->filter.c_str());
 
     ProgramCache::Entry* entry;
     jq_state* jq = cache.acquire(work->filter, &entry, work->error);
@@ -462,8 +475,6 @@ void ExecuteAsync(napi_env env, void* data) {
         jv_free(dump);
     }
     cache.release(entry, jq);
-
-    ASYNC_DEBUG_LOG(work, "jq execution finished - got result, %s", work->result.c_str());
 }
 
 void reject_with_error_message(napi_env env, napi_deferred deferred, std::string error_message){
@@ -482,7 +493,6 @@ void CompleteAsync(napi_env env, napi_status status, void* data) {
     auto cleanup = [&]() {
         if (!cleanup_done) {
             napi_delete_async_work(env, work->async_work);
-            ASYNC_DEBUG_LOG(work, "Deleting AsyncWork");
             delete work;
             cleanup_done = true;
         }
@@ -512,8 +522,6 @@ void CompleteAsync(napi_env env, napi_status status, void* data) {
 }
 
 napi_value ExecAsync(napi_env env, napi_callback_info info) {
-    napi_handle_scope scope;
-
     size_t argc = 3;
     napi_value args[3];
     napi_value promise;
@@ -570,38 +578,6 @@ napi_value ExecAsync(napi_env env, napi_callback_info info) {
     return promise;
 }
 
-// napi_value SetDebugMode(napi_env env, napi_callback_info info) {
-//     size_t argc = 1;
-//     napi_value args[1];
-//     bool enable;
-
-//     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-
-//     if (argc < 1) {
-//         napi_throw_type_error(env, nullptr, "Wrong number of arguments");
-//         return nullptr;
-//     }
-
-//     napi_get_value_bool(env, args[0], &enable);
-//     debug_enabled = enable;
-//     DEBUG_LOG("Debug mode %s", enable ? "enabled" : "disabled");
-
-//     napi_value result;
-//     napi_get_boolean(env, debug_enabled, &result);
-//     return result;
-// }
-
-// napi_value GetCacheStats(napi_env env, napi_callback_info info) {
-//     napi_value result;
-//     napi_create_object(env, &result);
-//     struct rusage usage;
-//     getrusage(RUSAGE_SELF, &usage);
-//     napi_value maxrss;
-//     napi_create_int64(env, usage.ru_maxrss, &maxrss);
-//     napi_set_named_property(env, result, "max_rss", maxrss);
-//     return result;
-// }
-
 napi_value SetCacheSize(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1];
@@ -623,9 +599,6 @@ napi_value SetCacheSize(napi_env env, napi_callback_info info) {
         return nullptr;
     }
 
-    DEBUG_LOG("Changing cache size from %zu to %lld", global_cache_size, new_size);
-    size_t old_size = global_cache_size;
-
     global_cache_size = validate_cache_size(static_cast<size_t>(new_size));
     cache.resize(global_cache_size);
 
@@ -634,8 +607,25 @@ napi_value SetCacheSize(napi_env env, napi_callback_info info) {
     return result;
 }
 
+napi_value GetStats(napi_env env, napi_callback_info info) {
+    ProgramCache::Stats s = cache.get_stats();
+    napi_value result;
+    napi_create_object(env, &result);
+    const std::pair<const char*, size_t> fields[] = {
+        {"hits", s.hits}, {"compiles", s.compiles}, {"compileErrors", s.compile_errors},
+        {"errorHits", s.error_hits}, {"evictions", s.evictions}, {"programs", s.programs},
+        {"idlePrograms", s.idle_programs}, {"filters", s.filters}, {"budget", s.budget},
+    };
+    for (const auto& f : fields) {
+        napi_value v;
+        napi_create_double(env, static_cast<double>(f.second), &v);
+        napi_set_named_property(env, result, f.first, v);
+    }
+    return result;
+}
+
 napi_value Init(napi_env env, napi_value exports) {
-    napi_value exec_sync, exec_async, cache_size_fn,cache_stats_fn;
+    napi_value exec_sync, exec_async, cache_size_fn, stats_fn;
 
     // jq never calls onig_initialize, so oniguruma initializes itself on the first regex
     // compile without a lock. Threads compiling their first regex at the same time corrupt
@@ -657,14 +647,12 @@ napi_value Init(napi_env env, napi_value exports) {
 
     napi_create_function(env, "execSync", NAPI_AUTO_LENGTH, ExecSync, nullptr, &exec_sync);
     napi_create_function(env, "execAsync", NAPI_AUTO_LENGTH, ExecAsync, nullptr, &exec_async);
-    // napi_create_function(env, "setDebugMode", NAPI_AUTO_LENGTH, SetDebugMode, nullptr, &debug_fn);
     napi_create_function(env, "setCacheSize", NAPI_AUTO_LENGTH, SetCacheSize, nullptr, &cache_size_fn);
-    // napi_create_function(env, "getCacheStats", NAPI_AUTO_LENGTH, GetCacheStats, nullptr, &cache_stats_fn);
+    napi_create_function(env, "getStats", NAPI_AUTO_LENGTH, GetStats, nullptr, &stats_fn);
     napi_set_named_property(env, exports, "execSync", exec_sync);
     napi_set_named_property(env, exports, "execAsync", exec_async);
-    // napi_set_named_property(env, exports, "setDebugMode", debug_fn);
     napi_set_named_property(env, exports, "setCacheSize", cache_size_fn);
-    // napi_set_named_property(env, exports, "getCacheStats", cache_stats_fn);
+    napi_set_named_property(env, exports, "getStats", stats_fn);
     return exports;
 }
 
