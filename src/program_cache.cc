@@ -82,26 +82,29 @@ jq_state* ProgramCache::acquire(const std::string& filter, Entry** entry_out, st
             jq_set_error_cb(jq, discard_err_cb, nullptr);
         }
     }
-    std::lock_guard<std::mutex> guard(mutex);
-    stats.compiles++;
-    if (jq != nullptr) return jq;
-    entry->total--;
-    if (compile_failed) {
-        stats.compile_errors++;
-        if (!entry->failed && entry->total == 0) {
+    std::vector<jq_state*> to_free;
+    {
+        std::lock_guard<std::mutex> guard(mutex);
+        stats.compiles++;
+        if (jq != nullptr) return jq;
+        entry->total--;
+        if (compile_failed) stats.compile_errors++;
+        if (compile_failed && !entry->failed && entry->total == 0) {
             // Keep the entry as the cached error; it already counts as one program.
             entry->failed = true;
             entry->error = err;
             cached_errors++;
-            return nullptr;
+            evict_idle(to_free);
+        } else {
+            programs--;
+            if (entry->total == 0 && !entry->failed) {
+                lru.erase(entry->lru_pos);
+                entries.erase(entry->filter);
+                delete entry;
+            }
         }
     }
-    programs--;
-    if (entry->total == 0 && !entry->failed) {
-        lru.erase(entry->lru_pos);
-        entries.erase(entry->filter);
-        delete entry;
-    }
+    for (jq_state* p : to_free) jq_teardown(&p);
     return nullptr;
 }
 

@@ -12,3 +12,4 @@ build
 .git
 */.git
 reports/**
+benchmarks

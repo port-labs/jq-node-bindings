@@ -178,5 +178,19 @@ describe('template', () => {
         expect(async () => { await jq.renderRecursivelyAsync({}, { "{{ spreadValue() }}": "{{ \"str\" }}" }, { throwOnError: true }) })
             .rejects.toThrow('Evaluated value should be an object if the key is {{ spreadValue() }}. Original value: {{ \"str\" }}, evaluated to: "str"');
     })
+    it('stringifies the input once per render, and not for static templates', async () => {
+        let calls = 0;
+        const json = { toJSON: () => { calls++; return { a: 1 }; } };
+        expect(await jq.renderRecursivelyAsync(json, { s: 'static', l: ['x'] })).toEqual({ s: 'static', l: ['x'] });
+        expect(calls).toBe(0);
+        expect(await jq.renderRecursivelyAsync(json, { x: '{{.a}}', y: ['{{.a}}'], '{{"k"}}': '{{.a + 1}}' })).toEqual({ x: 1, y: [1], k: 2 });
+        expect(calls).toBe(1);
+    })
+    it('input that cannot be stringified renders as null', async () => {
+        const json = {};
+        json.self = json;
+        expect(await jq.renderRecursivelyAsync(json, { a: '{{.a}}' })).toEqual({ a: null });
+        await expect(jq.renderRecursivelyAsync(json, { a: '{{.a}}' }, { throwOnError: true })).rejects.toThrow(jq.JqExecError);
+    })
 })
 

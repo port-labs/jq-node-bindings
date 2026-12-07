@@ -49,7 +49,7 @@ bool jv_object_to_napi(std::string key, napi_env env, jv actual, napi_value ret,
             break;
         }
         case JV_KIND_STRING: {
-            status=napi_create_string_utf8(env, jv_string_value(actual), NAPI_AUTO_LENGTH, &value);
+            status=napi_create_string_utf8(env, jv_string_value(actual), jv_string_length_bytes(jv_copy(actual)), &value);
             break;
         }
         case JV_KIND_ARRAY: {
@@ -76,7 +76,8 @@ bool jv_object_to_napi(std::string key, napi_env env, jv actual, napi_value ret,
                 jv obj_key = jv_object_iter_key(actual, iter);
                 jv obj_value = jv_object_iter_value(actual, iter);
 
-                bool success = jv_object_to_napi(jv_string_value(obj_key), env, obj_value, value,err_msg);
+                std::string key_str(jv_string_value(obj_key), jv_string_length_bytes(jv_copy(obj_key)));
+                bool success = jv_object_to_napi(key_str, env, obj_value, value,err_msg);
                 if(!success){
                     jv_free(obj_key);
                     jv_free(obj_value);
@@ -95,7 +96,9 @@ bool jv_object_to_napi(std::string key, napi_env env, jv actual, napi_value ret,
         err_msg = "error creating napi object";
         return false;
     }
-    napi_set_named_property(env, ret, key.c_str(), value);
+    napi_value key_value;
+    napi_create_string_utf8(env, key.data(), key.size(), &key_value);
+    napi_set_property(env, ret, key_value, value);
     return true;
 }
 

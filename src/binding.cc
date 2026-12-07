@@ -6,8 +6,6 @@
 #include "src/program_cache.h"
 #include "oniguruma.h"
 
-static size_t global_cache_size = 100;
-
 static size_t validate_cache_size(size_t requested_size) {
     size_t min_size = jq_thread_count();
     size_t new_size = std::max(requested_size, min_size);
@@ -94,11 +92,11 @@ napi_value SetCacheSize(napi_env env, napi_callback_info info) {
         return nullptr;
     }
 
-    global_cache_size = validate_cache_size(static_cast<size_t>(new_size));
-    program_cache().resize(global_cache_size);
+    const size_t budget = validate_cache_size(static_cast<size_t>(new_size));
+    program_cache().resize(budget);
 
     napi_value result;
-    napi_create_int64(env, global_cache_size, &result);
+    napi_create_int64(env, budget, &result);
     return result;
 }
 
