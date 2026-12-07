@@ -41,10 +41,10 @@ struct AsyncWork {
     napi_deferred deferred;
     std::shared_ptr<EnvData> env_data;  // outlives the environment if a jq thread still holds the work
     /* output */
-    bool is_undefined;
+    bool is_undefined = false;
     std::string result;
     std::string error;
-    bool success;
+    bool success = false;
 };
 
 /* Runs on a jq thread. */
@@ -58,6 +58,7 @@ void RunJq(AsyncWork* work) {
     }
 
     jv input = jv_parse_sized(work->json.c_str(), work->json.size());
+    std::string().swap(work->json);
     if (!jv_is_valid(input)) {
         work->error = "Invalid JSON input";
         work->success = false;
@@ -85,7 +86,7 @@ void RunJq(AsyncWork* work) {
     }else{
         jv dump  = jv_dump_string(result, JV_PRINT_INVALID);
         if(jv_is_valid(dump)){
-            work->result = jv_string_value(dump);
+            work->result.assign(jv_string_value(dump), jv_string_length_bytes(jv_copy(dump)));
             work->success = true;
         }else{
             work->error = "failed to get result";
@@ -248,7 +249,6 @@ napi_value ExecAsync(napi_env env, napi_callback_info info) {
         }
       }
     }
-    work->success = false;
 
     std::shared_ptr<EnvData>* env_data;
     if (napi_get_instance_data(env, reinterpret_cast<void**>(&env_data)) != napi_ok || env_data == nullptr) {
