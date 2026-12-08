@@ -1,0 +1,113 @@
+{
+  "hot-small": {
+    "name": "hot-small",
+    "calls": 20000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 16934,
+    "p50_ms": 0.974,
+    "p99_ms": 2.676,
+    "main_busy_ms": 422,
+    "wall_ms": 1181,
+    "rss_mb": 55
+  },
+  "hot-large": {
+    "name": "hot-large",
+    "calls": 1000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 596,
+    "p50_ms": 31.605,
+    "p99_ms": 58.029,
+    "main_busy_ms": 1105,
+    "wall_ms": 1678,
+    "rss_mb": 118
+  },
+  "one-filter": {
+    "name": "one-filter",
+    "calls": 20000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 30782,
+    "p50_ms": 0.653,
+    "p99_ms": 1.277,
+    "main_busy_ms": 473,
+    "wall_ms": 650,
+    "rss_mb": 52
+  },
+  "many-filters": {
+    "name": "many-filters",
+    "calls": 10000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 3333,
+    "p50_ms": 5.614,
+    "p99_ms": 13.034,
+    "main_busy_ms": 480,
+    "wall_ms": 3000,
+    "rss_mb": 74
+  },
+  "bad-filters": {
+    "name": "bad-filters",
+    "calls": 20000,
+    "runs": 3,
+    "errors": 4000,
+    "ops_s": 19424,
+    "p50_ms": 0.858,
+    "p99_ms": 2.233,
+    "main_busy_ms": 518,
+    "wall_ms": 1030,
+    "rss_mb": 55
+  },
+  "template-async": {
+    "name": "template-async",
+    "calls": 300,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 352,
+    "p50_ms": 54.797,
+    "p99_ms": 67.788,
+    "main_busy_ms": 669,
+    "wall_ms": 853,
+    "rss_mb": 95
+  },
+  "io-under-load": {
+    "name": "io-under-load",
+    "calls": 1000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 609,
+    "p50_ms": 31.617,
+    "p99_ms": 51.322,
+    "main_busy_ms": 1119,
+    "wall_ms": 1642,
+    "rss_mb": 122,
+    "io_reads": 174,
+    "io_p50_ms": 0.28,
+    "io_p99_ms": 142.866
+  },
+  "sync-small": {
+    "name": "sync-small",
+    "calls": 20000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 12801,
+    "p50_ms": 0.027,
+    "p99_ms": 0.445,
+    "main_busy_ms": 0,
+    "wall_ms": 1562,
+    "rss_mb": 50
+  },
+  "sync-large": {
+    "name": "sync-large",
+    "calls": 500,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 177,
+    "p50_ms": 4.631,
+    "p99_ms": 11.989,
+    "main_busy_ms": 0,
+    "wall_ms": 2818,
+    "rss_mb": 106
+  }
+}

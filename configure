@@ -16,7 +16,9 @@ make distclean || true
 
 # gnu17: pin to C17 + GNU extensions to avoid C23's stricter function pointer
 # type checking, which breaks jq's builtin.c (see jqlang/jq#3206).
-CFLAGS="-fPIC -std=gnu17"
+# -O2: autoconf adds its default -O2 only when CFLAGS is unset, so setting CFLAGS
+# here without it built jq and oniguruma unoptimized. Asserts stay on (no NDEBUG).
+CFLAGS="-O2 -fPIC -std=gnu17"
 
 # -Wno-error=incompatible-function-pointer-types is Clang-specific; GCC uses a
 # different warning name, so applying it unconditionally would cause an
