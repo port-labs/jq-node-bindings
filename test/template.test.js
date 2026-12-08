@@ -177,5 +177,19 @@ describe('template', () => {
         expect(() => { jq.renderRecursively({}, { "{{ spreadValue() }}": "{{ \"str\" }}" }, { throwOnError: true }) })
             .toThrow('Evaluated value should be an object if the key is {{ spreadValue() }}. Original value: {{ \"str\" }}, evaluated to: "str"');
     })
+    it('stringifies the input once per render, and not for static templates', () => {
+        let calls = 0;
+        const json = { toJSON: () => { calls++; return { a: 1 }; } };
+        expect(jq.renderRecursively(json, { s: 'static', l: ['x'] })).toEqual({ s: 'static', l: ['x'] });
+        expect(calls).toBe(0);
+        expect(jq.renderRecursively(json, { x: '{{.a}}', y: ['{{.a}}'], '{{"k"}}': '{{.a + 1}}' })).toEqual({ x: 1, y: [1], k: 2 });
+        expect(calls).toBe(1);
+    })
+    it('input that cannot be stringified renders as null', () => {
+        const json = {};
+        json.self = json;
+        expect(jq.renderRecursively(json, { a: '{{.a}}' })).toEqual({ a: null });
+        expect(() => jq.renderRecursively(json, { a: '{{.a}}' }, { throwOnError: true })).toThrow(jq.JqExecError);
+    })
 })
 
