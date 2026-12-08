@@ -10,6 +10,13 @@ declare module '@port-labs/jq-node-bindings' {
 
   export function exec(json: object, input: string, options?: ExecOptions): object | Array<any> | string | number | boolean | null;
   export function execAsync(json: object, input: string, options?: ExecAsyncOptions): Promise<object | Array<any> | string | number | boolean | null>;
+  /**
+   * Runs every filter on the same input. Same results as
+   * Promise.all(filters.map((filter) => execAsync(json, filter, options))), with one stringify, one
+   * parse and one round trip for the whole list. The filters run one after another on one jq thread,
+   * each with its own timeout. Throws a TypeError when filters isn't an array of strings.
+   */
+  export function execAsyncMany(json: object, filters: string[], options?: ExecAsyncOptions): Promise<Array<object | Array<any> | string | number | boolean | null | undefined>>;
   /** Sets the cache budget, counted in compiled programs (a filter can hold several). */
   export function setCacheSize(cacheSize: number): void;
   export type JqStats = {
