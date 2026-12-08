@@ -1,4 +1,4 @@
-// Fresh process: the first regex compiles happen on several threadpool threads at once.
+// Fresh process: the first regex compiles happen on several jq threads at once.
 // Run in a child process: a heap corruption aborts it.
 const jq = require('../../lib');
 
