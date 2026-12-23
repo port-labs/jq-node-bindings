@@ -34,18 +34,30 @@ jobs:
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
+      # Alpine job container has no git until apk runs — install before checkout (submodules).
+      - name: Install build deps (alpine)
+        if: ${{ matrix.container }}
+        run: apk add --no-cache autoconf automake libtool make g++ python3 git bash
+      - name: Install build deps (ubuntu)
+        if: ${{ !matrix.container && !matrix.alpine_docker && startsWith(matrix.os, 'ubuntu') }}
+        run: sudo apt-get install -y autoconf make libtool automake build-essential
+      - name: Install build deps (macos)
+        if: ${{ startsWith(matrix.os, 'macos') }}
+        run: brew install autoconf automake libtool
       - uses: actions/checkout@v6
         with:
           submodules: recursive
-      # --- linux-arm64-musl: host runner + Alpine container (no job-level container) ---
+      # linux-arm64-musl: host runner + Alpine via docker (JS Actions unsupported in arm Alpine job containers).
       - name: Prebuild (alpine via docker on arm64)
         if: ${{ matrix.alpine_docker }}
         run: |
           docker run --rm \
+            -u "$(id -u):$(id -g)" \
             -v "${GITHUB_WORKSPACE}:/src" \
             -w /src \
             node:24-alpine \
             sh -ec '
+              git config --global --add safe.directory /src
               apk add --no-cache autoconf automake libtool make g++ python3 git bash
               npm ci --ignore-scripts
               npm run prebuildify
@@ -57,16 +69,6 @@ jobs:
           name: prebuild-${{ matrix.name }}
           path: prebuilds/
           if-no-files-found: error
-      # --- all other matrix rows ---
-      - name: Install build deps (alpine)
-        if: ${{ matrix.container }}
-        run: apk add --no-cache autoconf automake libtool make g++ python3 git bash
-      - name: Install build deps (ubuntu)
-        if: ${{ !matrix.container && !matrix.alpine_docker && startsWith(matrix.os, 'ubuntu') }}
-        run: sudo apt-get install -y autoconf make libtool automake build-essential
-      - name: Install build deps (macos)
-        if: ${{ startsWith(matrix.os, 'macos') }}
-        run: brew install autoconf automake libtool
       - uses: actions/setup-node@v6
         if: ${{ !matrix.container && !matrix.alpine_docker }}
         with:
