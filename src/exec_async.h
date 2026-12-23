@@ -15,4 +15,8 @@ bool InitExecAsync(napi_env env);
 
 napi_value ExecAsync(napi_env env, napi_callback_info info);
 
+/* execAsyncMany(json, filters, timeoutSec): runs every filter on one parsed input, on one jq
+ * thread, and resolves with one slot per filter: its JSON text, undefined, or { message }. */
+napi_value ExecAsyncMany(napi_env env, napi_callback_info info);
+
 #endif

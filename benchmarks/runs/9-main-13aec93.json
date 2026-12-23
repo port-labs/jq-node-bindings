@@ -1,0 +1,113 @@
+{
+  "hot-small": {
+    "name": "hot-small",
+    "calls": 20000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 15223,
+    "p50_ms": 0.973,
+    "p99_ms": 4.28,
+    "main_busy_ms": 548,
+    "wall_ms": 1314,
+    "rss_mb": 55
+  },
+  "hot-large": {
+    "name": "hot-large",
+    "calls": 1000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 599,
+    "p50_ms": 32.082,
+    "p99_ms": 51.328,
+    "main_busy_ms": 1136,
+    "wall_ms": 1669,
+    "rss_mb": 120
+  },
+  "one-filter": {
+    "name": "one-filter",
+    "calls": 20000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 31355,
+    "p50_ms": 0.575,
+    "p99_ms": 1.57,
+    "main_busy_ms": 477,
+    "wall_ms": 638,
+    "rss_mb": 52
+  },
+  "many-filters": {
+    "name": "many-filters",
+    "calls": 10000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 3308,
+    "p50_ms": 5.796,
+    "p99_ms": 9.008,
+    "main_busy_ms": 534,
+    "wall_ms": 3023,
+    "rss_mb": 75
+  },
+  "bad-filters": {
+    "name": "bad-filters",
+    "calls": 20000,
+    "runs": 3,
+    "errors": 4000,
+    "ops_s": 20294,
+    "p50_ms": 0.853,
+    "p99_ms": 1.964,
+    "main_busy_ms": 492,
+    "wall_ms": 986,
+    "rss_mb": 55
+  },
+  "template-async": {
+    "name": "template-async",
+    "calls": 300,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 366,
+    "p50_ms": 53.246,
+    "p99_ms": 66.189,
+    "main_busy_ms": 678,
+    "wall_ms": 820,
+    "rss_mb": 95
+  },
+  "io-under-load": {
+    "name": "io-under-load",
+    "calls": 1000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 571,
+    "p50_ms": 32.46,
+    "p99_ms": 61.899,
+    "main_busy_ms": 1271,
+    "wall_ms": 1751,
+    "rss_mb": 122,
+    "io_reads": 189,
+    "io_p50_ms": 0.222,
+    "io_p99_ms": 138.941
+  },
+  "sync-small": {
+    "name": "sync-small",
+    "calls": 20000,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 12091,
+    "p50_ms": 0.028,
+    "p99_ms": 0.476,
+    "main_busy_ms": 0,
+    "wall_ms": 1654,
+    "rss_mb": 50
+  },
+  "sync-large": {
+    "name": "sync-large",
+    "calls": 500,
+    "runs": 3,
+    "errors": 0,
+    "ops_s": 171,
+    "p50_ms": 4.824,
+    "p99_ms": 11.407,
+    "main_busy_ms": 0,
+    "wall_ms": 2928,
+    "rss_mb": 106
+  }
+}

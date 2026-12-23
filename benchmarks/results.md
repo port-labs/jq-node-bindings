@@ -32,6 +32,36 @@ Linux (`jq-lock-repro` Docker image, arm64, same script, decNumber off build), b
 hot-small 19.3k to 133k, hot-large 822 to 1,867, template-async 467 to 1,040, sync-large 203 to 398,
 file-read p99 under jq load 94 ms to 16.7 ms.
 
+## main (13aec93) vs this branch, with execAsyncMany
+
+Rerun on 2026-12-07, same machine and command, load average 9 to 12 from other work. main is built
+from 038c4ab, which has the same code as main's 13aec93. Raw: `runs/9-main-13aec93.json`,
+`runs/9-pr.json`, `runs/9-batch.txt`.
+
+| Scenario | ops/s main | ops/s branch | x | p99 ms | main-thread ms | RSS MB |
+|---|---:|---:|---:|---|---|---|
+| hot-small | 15,223 | 118,820 | 7.8 | 4.28 -> 0.37 | 548 -> 167 | 55 -> 55 |
+| hot-large | 599 | 1,777 | 3.0 | 51.3 -> 16.2 | 1136 -> 396 | 120 -> 116 |
+| one-filter | 31,355 | 198,718 | 6.3 | 1.57 -> 0.29 | 477 -> 100 | 52 -> 54 |
+| many-filters | 3,308 | 6,902 | 2.1 | 9.0 -> 4.1 | 534 -> 374 | 75 -> 72 |
+| bad-filters | 20,294 | 121,474 | 6.0 | 1.96 -> 0.51 | 492 -> 163 | 55 -> 56 |
+| template-async | 366 | 821 | 2.2 | 66.2 -> 35.2 | 678 -> 276 | 95 -> 88 |
+| io-under-load | 571 | 1,718 | 3.0 | 61.9 -> 17.6 | 1271 -> 576 | 122 -> 127 |
+| io-under-load: file reads p99 | | | | 138.9 -> 8.4 | | |
+| sync-small | 12,091 | 36,245 | 3.0 | 0.48 -> 0.15 | | 50 -> 50 |
+| sync-large | 171 | 479 | 2.8 | 11.4 -> 4.6 | | 106 -> 107 |
+
+Calculation properties (`node benchmarks/bench-batch.js <K> <items>`): entities per second, K
+filters per entity, 16 entities in flight, median of 5 two-second rounds. seq is what port-api does
+today (one `await execAsync` per property); main has no execAsyncMany.
+
+| K filters, entity items | main seq | branch seq | branch execAsyncMany | many vs main seq |
+|---|---:|---:|---:|---:|
+| 5, 10 | 14,956 | 34,858 | 100,958 | 6.8x |
+| 5, 200 | 1,255 | 3,180 | 12,878 | 10.3x |
+| 20, 10 | 3,708 | 8,194 | 37,362 | 10.1x |
+| 20, 200 | 312 | 806 | 8,403 | 26.9x |
+
 ## Per item
 
 ops/s after each commit, cumulative (`runs/0..6`). bad-filters and io-under-load were added with the

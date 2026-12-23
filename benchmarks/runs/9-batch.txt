@@ -1,0 +1,8 @@
+main {"K":5,"SIZE":10,"seq":14956,"all":16451}
+pr   {"K":5,"SIZE":10,"seq":34858,"all":42152,"many":100958}
+main {"K":5,"SIZE":200,"seq":1255,"all":1291}
+pr   {"K":5,"SIZE":200,"seq":3180,"all":3149,"many":12878}
+main {"K":20,"SIZE":10,"seq":3708,"all":3910}
+pr   {"K":20,"SIZE":10,"seq":8194,"all":10157,"many":37362}
+main {"K":20,"SIZE":200,"seq":312,"all":332}
+pr   {"K":20,"SIZE":200,"seq":806,"all":812,"many":8403}

@@ -118,7 +118,7 @@ napi_value GetStats(napi_env env, napi_callback_info info) {
 }
 
 napi_value Init(napi_env env, napi_value exports) {
-    napi_value exec_sync, exec_async, cache_size_fn, stats_fn;
+    napi_value exec_sync, exec_async, exec_async_many, cache_size_fn, stats_fn;
 
     // jq never calls onig_initialize, so oniguruma initializes itself on the first regex
     // compile without a lock. Threads compiling their first regex at the same time corrupt
@@ -144,10 +144,12 @@ napi_value Init(napi_env env, napi_value exports) {
 
     napi_create_function(env, "execSync", NAPI_AUTO_LENGTH, ExecSync, nullptr, &exec_sync);
     napi_create_function(env, "execAsync", NAPI_AUTO_LENGTH, ExecAsync, nullptr, &exec_async);
+    napi_create_function(env, "execAsyncMany", NAPI_AUTO_LENGTH, ExecAsyncMany, nullptr, &exec_async_many);
     napi_create_function(env, "setCacheSize", NAPI_AUTO_LENGTH, SetCacheSize, nullptr, &cache_size_fn);
     napi_create_function(env, "getStats", NAPI_AUTO_LENGTH, GetStats, nullptr, &stats_fn);
     napi_set_named_property(env, exports, "execSync", exec_sync);
     napi_set_named_property(env, exports, "execAsync", exec_async);
+    napi_set_named_property(env, exports, "execAsyncMany", exec_async_many);
     napi_set_named_property(env, exports, "setCacheSize", cache_size_fn);
     napi_set_named_property(env, exports, "getStats", stats_fn);
     return exports;
