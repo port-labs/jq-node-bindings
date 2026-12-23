@@ -167,5 +167,10 @@ describe('jq', () => {
         expect(() => { jq.exec({}, 'null | map(.+1)', {throwOnError: true}) }).toThrow("jq: error: Cannot iterate over null (null)");
         expect(() => { jq.exec({foo: "bar"}, '.foo + 1', {throwOnError: true}) }).toThrow("jq: error: string (\"bar\") and number (1) cannot be added");
     })
+
+    it('keeps NUL bytes in strings and keys', () => {
+        expect(jq.exec({}, '"\\u0000x"')).toBe('\u0000x');
+        expect(jq.exec({ a: 'b\u0000c' }, '{"k\\u0000": .a}')).toEqual({ 'k\u0000': 'b\u0000c' });
+    })
 })
 

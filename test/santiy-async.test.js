@@ -171,5 +171,10 @@ describe('jq - async', () => {
     it('throw after timeout', async () => {
       await expect(jq.execAsync({}, '[range(infinite)]', { timeoutSec: 1, throwOnError: true })).rejects.toThrow('timeout');
     });
+
+    it('keeps NUL bytes in strings and keys', async () => {
+        expect(await jq.execAsync({}, '"\\u0000x"')).toBe('\u0000x');
+        expect(await jq.execAsync({ a: 'b\u0000c' }, '{"k\\u0000": .a}')).toEqual({ 'k\u0000': 'b\u0000c' });
+    })
 })
 

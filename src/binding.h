@@ -9,4 +9,7 @@ extern "C" {
 
 #include <string>
 
+// Seconds a jq call may run before it is stopped, unless execAsync gets its own timeout.
+constexpr unsigned int default_timeout_sec = 5;
+
 #endif 

@@ -24,4 +24,15 @@ describe('jq - compile error cache and stats', () => {
     expect(after.hits - before.hits).toBe(4);
     expect(after.programs).toBeLessThanOrEqual(after.budget);
   });
+
+  it('keeps cached compile errors within the budget', () => {
+    jq.setCacheSize(10);
+    try {
+      for (let i = 0; i < 50; i++) expect(jq.exec({}, `.a | ] budget-test-${i}`)).toBe(null);
+      const stats = jq.getStats();
+      expect(stats.programs).toBeLessThanOrEqual(stats.budget);
+    } finally {
+      jq.setCacheSize(1000);
+    }
+  });
 });
