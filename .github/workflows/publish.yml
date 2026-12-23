@@ -63,7 +63,7 @@ jobs:
               npm ci --ignore-scripts
               npm run prebuildify
               rm -rf build && npm test
-              chown -R "${HOST_UID}:${HOST_GID}" /src/node_modules /src/build /src/prebuilds /src/deps
+              chown -R "${HOST_UID}:${HOST_GID}" /src
             '
       - uses: actions/upload-artifact@v4
         if: ${{ matrix.alpine_docker }}
