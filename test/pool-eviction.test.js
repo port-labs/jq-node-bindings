@@ -14,7 +14,7 @@ describe('jq - program pool', () => {
       expect({ status, signal, stdout, stderr: stderr.slice(0, 200) }).toEqual({
         status: 0,
         signal: null,
-        stdout: JSON.stringify({ ok: 3300, wrong: 0, errors: 0 }),
+        stdout: JSON.stringify({ ok: 3300, wrong: 0, errors: 0, evicted: true }),
         stderr: '',
       });
     }

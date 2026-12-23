@@ -14,6 +14,8 @@ const SCENARIOS = {
   'one-filter': { mode: 'async', filters: 'one', entity: 'small', calls: 20000, concurrency: 20 },
   // More distinct filters than the cache holds (1000), so compiles and evictions dominate.
   'many-filters': { mode: 'async', filters: 'many', entity: 'small', calls: 10000, concurrency: 20 },
+  // A mapping where 2 of 10 expressions fail to compile (a broken user filter).
+  'bad-filters': { mode: 'async', filters: 'with-bad', entity: 'small', calls: 20000, concurrency: 20 },
   // Mapping-style template render: 30 jq expressions per entity.
   'template-async': { mode: 'template', entity: 'medium', calls: 300, concurrency: 20 },
   'sync-small': { mode: 'sync', filters: 'hot', entity: 'small', calls: 20000 },
@@ -60,7 +62,8 @@ async function runChild(name) {
   const s = SCENARIOS[name];
   const jq = require(process.env.JQ_LIB || path.join(__dirname, '..', 'lib'));
   const { performance } = require('perf_hooks');
-  const filters = s.filters === 'one' ? [HOT[2]] : s.filters === 'many'
+  const filters = s.filters === 'one' ? [HOT[2]] : s.filters === 'with-bad' ? [...HOT, '.properties | ] broken', '.a | foo(1)']
+    : s.filters === 'many'
     ? Array.from({ length: 2000 }, (_, i) => `${HOT[i % HOT.length]} | [., ${i}] | .[0]`)
     : HOT;
   const entities = Array.from({ length: 50 }, (_, i) => entity(s.entity, i));
@@ -69,7 +72,7 @@ async function runChild(name) {
   let errors = 0;
 
   // Warm-up outside the measured window for hot sets (compiles), not for many-filters.
-  if (s.filters !== 'many' && s.mode !== 'sync') await Promise.all(filters.map((f) => jq.execAsync(entities[0], f)));
+  if (s.filters !== 'many' && s.mode !== 'sync') await Promise.all(filters.map((f) => jq.execAsync(entities[0], f).catch(() => {})));
   if (s.mode === 'sync') for (const f of filters) jq.exec(entities[0], f);
 
   const elu0 = performance.eventLoopUtilization();

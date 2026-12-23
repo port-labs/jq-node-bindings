@@ -19,16 +19,27 @@ const expectedFor = (v) => 19900 + 200 * v;
       const i = next++;
       const useHot = i % 3 === 0;
       const v = i % FILTERS;
-      try {
-        const value = await jq.execAsync({}, useHot ? hot : filterFor(v), { throwOnError: true });
-        value === (useHot ? hotExpected : expectedFor(v)) ? ok++ : wrong++;
-      } catch {
-        errors++;
+      if (i % 7 === 1) {
+        // Filters that fail to compile are cached as errors and evicted like programs.
+        try {
+          await jq.execAsync({}, `.x | ] bad${v}`, { throwOnError: true });
+          wrong++;
+        } catch (e) {
+          e instanceof jq.JqExecCompileError ? ok++ : errors++;
+        }
+      } else {
+        try {
+          const value = await jq.execAsync({}, useHot ? hot : filterFor(v), { throwOnError: true });
+          value === (useHot ? hotExpected : expectedFor(v)) ? ok++ : wrong++;
+        } catch {
+          errors++;
+        }
       }
       // The main thread takes programs from the same pool while async calls hold others.
       if (i % 10 === 0) jq.exec({}, filterFor(v)) === expectedFor(v) ? ok++ : wrong++;
     }
   };
   await Promise.all(Array.from({ length: 20 }, worker));
-  process.stdout.write(JSON.stringify({ ok, wrong, errors }));
+  const { evictions } = jq.getStats();
+  process.stdout.write(JSON.stringify({ ok, wrong, errors, evicted: evictions > 0 }));
 })();
