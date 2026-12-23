@@ -57,8 +57,8 @@ jobs:
             -w /src \
             node:24-alpine \
             sh -ec '
-              git config --global --add safe.directory /src
               apk add --no-cache autoconf automake libtool make g++ python3 git bash
+              git config --global --add safe.directory /src
               npm ci --ignore-scripts
               npm run prebuildify
               rm -rf build && npm test
