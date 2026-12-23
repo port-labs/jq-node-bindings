@@ -3,7 +3,7 @@
 // use-after-free aborts it.
 const jq = require('../../lib');
 
-jq.setCacheSize(1); // clamped up to the threadpool size
+jq.setCacheSize(1); // clamped up to the jq thread count
 
 const FILTERS = 50;
 const CALLS = 3000;

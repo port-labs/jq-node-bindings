@@ -7,7 +7,7 @@ describe('jq - program pool', () => {
   it('evicts programs while others are in use without wrong results or crashes', () => {
     for (let i = 0; i < 5; i++) {
       const { status, signal, stdout, stderr } = spawnSync(process.execPath, [fixture], {
-        env: { ...process.env, UV_THREADPOOL_SIZE: '4' },
+        env: { ...process.env, JQ_NODE_BINDINGS_THREADS: '4' },
         encoding: 'utf8',
         timeout: 60000,
       });

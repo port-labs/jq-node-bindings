@@ -10,7 +10,7 @@ describe('jq - first regex use in a fresh process', () => {
     const failures = [];
     for (let i = 0; i < PROCESSES; i++) {
       const { status, signal, stdout, stderr } = spawnSync(process.execPath, [fixture], {
-        env: { ...process.env, UV_THREADPOOL_SIZE: '4' },
+        env: { ...process.env, JQ_NODE_BINDINGS_THREADS: '4' },
         encoding: 'utf8',
         timeout: 30000,
       });
