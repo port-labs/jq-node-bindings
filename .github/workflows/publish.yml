@@ -24,36 +24,61 @@ jobs:
             os: ubuntu-22.04-arm
           - name: linux-x64-musl
             os: ubuntu-22.04
-            container: node:22-alpine
+            container: node:24-alpine
+          # JS Actions cannot run inside Alpine on ubuntu-22.04-arm — build musl via docker on the host.
           - name: linux-arm64-musl
             os: ubuntu-22.04-arm
-            container: node:22-alpine
+            alpine_docker: true
           - name: darwin-arm64
             os: macos-latest
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      # --- linux-arm64-musl: host runner + Alpine container (no job-level container) ---
+      - name: Prebuild (alpine via docker on arm64)
+        if: ${{ matrix.alpine_docker }}
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/src" \
+            -w /src \
+            node:24-alpine \
+            sh -ec '
+              apk add --no-cache autoconf automake libtool make g++ python3 git bash
+              npm ci --ignore-scripts
+              npm run prebuildify
+              rm -rf build && npm test
+            '
+      - uses: actions/upload-artifact@v4
+        if: ${{ matrix.alpine_docker }}
+        with:
+          name: prebuild-${{ matrix.name }}
+          path: prebuilds/
+          if-no-files-found: error
+      # --- all other matrix rows ---
       - name: Install build deps (alpine)
         if: ${{ matrix.container }}
         run: apk add --no-cache autoconf automake libtool make g++ python3 git bash
       - name: Install build deps (ubuntu)
-        if: ${{ !matrix.container && startsWith(matrix.os, 'ubuntu') }}
+        if: ${{ !matrix.container && !matrix.alpine_docker && startsWith(matrix.os, 'ubuntu') }}
         run: sudo apt-get install -y autoconf make libtool automake build-essential
       - name: Install build deps (macos)
         if: ${{ startsWith(matrix.os, 'macos') }}
         run: brew install autoconf automake libtool
-      - uses: actions/checkout@v6
-        with:
-          submodules: recursive
       - uses: actions/setup-node@v6
-        if: ${{ !matrix.container }}
+        if: ${{ !matrix.container && !matrix.alpine_docker }}
         with:
           node-version: 24
-      - run: npm ci --ignore-scripts
-      - run: npm run prebuildify
-      # Load the prebuild (not build/Release) and run the tests against it.
-      - run: rm -rf build && npm test
+      - name: Prebuild (default)
+        if: ${{ !matrix.alpine_docker }}
+        run: |
+          npm ci --ignore-scripts
+          npm run prebuildify
+          rm -rf build && npm test
       - uses: actions/upload-artifact@v4
+        if: ${{ !matrix.alpine_docker }}
         with:
           name: prebuild-${{ matrix.name }}
           path: prebuilds/

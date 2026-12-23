@@ -10,7 +10,7 @@ jobs:
   build:
     strategy:
       matrix:
-        node: [22]
+        node: [24]
         os: [ubuntu-22.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
