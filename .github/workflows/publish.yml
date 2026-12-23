@@ -52,7 +52,8 @@ jobs:
         if: ${{ matrix.alpine_docker }}
         run: |
           docker run --rm \
-            -u "$(id -u):$(id -g)" \
+            -e "HOST_UID=$(id -u)" \
+            -e "HOST_GID=$(id -g)" \
             -v "${GITHUB_WORKSPACE}:/src" \
             -w /src \
             node:24-alpine \
@@ -62,6 +63,7 @@ jobs:
               npm ci --ignore-scripts
               npm run prebuildify
               rm -rf build && npm test
+              chown -R "${HOST_UID}:${HOST_GID}" /src/node_modules /src/build /src/prebuilds /src/deps
             '
       - uses: actions/upload-artifact@v4
         if: ${{ matrix.alpine_docker }}
